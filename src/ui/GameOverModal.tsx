@@ -7,6 +7,10 @@ interface GameOverModalProps {
   whiteLabel: string;
   blackLabel: string;
   elapsedMatchSeconds: number;
+  isOnlineRoom?: boolean;
+  myRematchRequested?: boolean;
+  opponentRematchRequested?: boolean;
+  opponentConnected?: boolean;
   onRematch: () => void;
   onMainMenu: () => void;
   onReviewBoard: () => void;
@@ -35,6 +39,10 @@ export function GameOverModal({
   whiteLabel,
   blackLabel,
   elapsedMatchSeconds,
+  isOnlineRoom = false,
+  myRematchRequested = false,
+  opponentRematchRequested = false,
+  opponentConnected = true,
   onRematch,
   onMainMenu,
   onReviewBoard,
@@ -58,6 +66,16 @@ export function GameOverModal({
         : 'Match Drawn';
 
   const reasonText = state.endReason ? REASON_LABELS[state.endReason] : 'Game Complete';
+
+  const rematchLabel = !isOnlineRoom
+    ? 'Rematch'
+    : !opponentConnected
+      ? 'Opponent Left'
+      : myRematchRequested
+        ? 'Waiting for Opponent…'
+        : opponentRematchRequested
+          ? 'Accept Rematch (Swap Colors)'
+          : 'Rematch (Swap Colors)';
 
   return (
     <div
@@ -112,10 +130,15 @@ export function GameOverModal({
             Inspect Board
           </button>
           <button type="button" className="btn" onClick={onMainMenu}>
-            Main Menu
+            {isOnlineRoom ? 'Leave Room' : 'Main Menu'}
           </button>
-          <button type="button" className="btn btn--primary" onClick={onRematch}>
-            Rematch
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={isOnlineRoom && (!opponentConnected || myRematchRequested)}
+            onClick={onRematch}
+          >
+            {rematchLabel}
           </button>
         </div>
       </div>

@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChessGameEngine, STANDARD_START_FEN } from './engine/chessEngine';
+import { Chess } from 'chess.js';
+import {
+  ChessGameEngine,
+  STANDARD_START_FEN,
+  extractPiecesFromChess,
+} from './engine/chessEngine';
 import { ProceduralSoundEngine } from './audio/soundEngine';
 import type { ChessSceneRenderer } from './renderer/chessScene';
 import type { ChessAiClient } from './workers/aiClient';
 import { DIFFICULTY_PRESETS } from './workers/aiSearch';
+import {
+  RoomClient,
+  loadStoredRoomSession,
+  saveStoredRoomSession,
+  type ConnectionState,
+} from './net/roomClient';
+import type { RoomIdentity, RoomSnapshot } from './net/roomProtocol';
 import { MainMenu } from './ui/MainMenu';
+import { RoomLobby } from './ui/RoomLobby';
 import { GameHUD } from './ui/GameHUD';
 import { SettingsModal } from './ui/SettingsModal';
 import { PromotionModal } from './ui/PromotionModal';
@@ -17,6 +30,7 @@ import {
   type ChessMoveRecord,
   type MatchConfig,
   type PieceColor,
+  type PlayerColorChoice,
   type PromotionPiece,
   type ThemeId,
   type UserSettings,
@@ -49,14 +63,85 @@ function loadInitialSettings(): UserSettings {
   return { ...DEFAULT_SETTINGS, reduceMotion: prefersReduced };
 }
 
+function readInviteCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('room');
+  return code ? code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : null;
+}
+
+function setRoomQueryParam(roomCode: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (roomCode) url.searchParams.set('room', roomCode);
+    else url.searchParams.delete('room');
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
+function isTouchDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+function isPortraitViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerHeight > window.innerWidth && window.innerWidth < 900;
+}
+
+async function tryLockLandscapeOrientation(): Promise<void> {
+  if (!isTouchDevice()) return;
+  try {
+    const orientationApi = window.screen?.orientation as
+      | (ScreenOrientation & { lock?: (mode: string) => Promise<void> })
+      | undefined;
+    if (orientationApi?.lock) {
+      await orientationApi.lock('landscape');
+    }
+  } catch {
+    // Orientation lock unsupported (e.g. iOS Safari or non-fullscreen); rotate banner handles UX
+  }
+}
+
+function roomSnapshotToGameState(room: RoomSnapshot): ChessGameState {
+  const chess = new Chess(room.fen);
+  return {
+    fen: room.fen,
+    initialFen: room.initialFen,
+    turn: room.turn,
+    pieces: extractPiecesFromChess(chess),
+    inCheck: room.inCheck,
+    checkedKingSquare: room.checkedKingSquare,
+    isGameOver: room.isGameOver,
+    outcome: room.outcome,
+    endReason: room.endReason,
+    history: room.history,
+    lastMove: room.lastMove,
+    material: room.material,
+    stats: room.stats,
+  };
+}
+
+function syncEngineToRoom(engine: ChessGameEngine, room: RoomSnapshot): void {
+  engine.reset(room.initialFen);
+  for (const h of room.history) {
+    engine.makeMove({ from: h.from, to: h.to, promotion: h.promotion });
+  }
+}
+
 export function App() {
   const engineRef = useRef<ChessGameEngine>(new ChessGameEngine());
   const soundRef = useRef<ProceduralSoundEngine>(new ProceduralSoundEngine());
   const sceneRef = useRef<ChessSceneRenderer | null>(null);
   const aiClientRef = useRef<ChessAiClient | null>(null);
+  const roomClientRef = useRef<RoomClient | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const lastRoomMatchCountRef = useRef<number>(0);
 
-  const [screen, setScreen] = useState<'menu' | 'playing'>('menu');
+  const [screen, setScreen] = useState<'menu' | 'lobby' | 'playing'>('menu');
   const [settings, setSettings] = useState<UserSettings>(loadInitialSettings);
   const [matchConfig, setMatchConfig] = useState<MatchConfig>({
     mode: 'ai',
@@ -69,7 +154,6 @@ export function App() {
   const [gameState, setGameState] = useState<ChessGameState>(() => engineRef.current.getState());
   const [orientation, setOrientation] = useState<PieceColor>('w');
   const [inspectPly, setInspectPly] = useState<number | null>(null);
-  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: string;
     to: string;
@@ -85,24 +169,39 @@ export function App() {
   const [sceneError, setSceneError] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
+  // Fullscreen, Zen HUD, and portrait orientation prompt state
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [isPortrait, setIsPortrait] = useState<boolean>(isPortraitViewport);
+  const [rotateDismissed, setRotateDismissed] = useState(false);
+
+  // Online Room PvP state
+  const [initialInviteCode] = useState<string | null>(() => readInviteCodeFromUrl());
+  const [roomSnapshot, setRoomSnapshot] = useState<RoomSnapshot | null>(null);
+  const [roomIdentity, setRoomIdentity] = useState<RoomIdentity | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const [opponentDisconnectSec, setOpponentDisconnectSec] = useState<number | null>(null);
+
   // Clocks & elapsed timer
   const [whiteTimeSec, setWhiteTimeSec] = useState<number>(TIME_CONTROLS[2].initialSeconds);
   const [blackTimeSec, setBlackTimeSec] = useState<number>(TIME_CONTROLS[2].initialSeconds);
   const [elapsedMatchSec, setElapsedMatchSec] = useState<number>(0);
 
-  // Refs for fresh closures inside Three.js event callbacks
+  // Fresh refs for callbacks inside Three.js and WebSocket closures
   const screenRef = useRef(screen);
   const matchConfigRef = useRef(matchConfig);
   const inspectPlyRef = useRef(inspectPly);
   const aiThinkingRef = useRef(aiThinking);
-  const selectedSquareRef = useRef(selectedSquare);
+  const roomSnapshotRef = useRef(roomSnapshot);
+  const roomIdentityRef = useRef(roomIdentity);
   screenRef.current = screen;
   matchConfigRef.current = matchConfig;
   inspectPlyRef.current = inspectPly;
   aiThinkingRef.current = aiThinking;
-  selectedSquareRef.current = selectedSquare;
+  roomSnapshotRef.current = roomSnapshot;
+  roomIdentityRef.current = roomIdentity;
 
-  // Lazy-load AI Worker client only when needed (keeps initial menu startup lean)
   const getAiClient = useCallback(async (): Promise<ChessAiClient> => {
     if (!aiClientRef.current) {
       const mod = await import('./workers/aiClient');
@@ -123,7 +222,74 @@ export function App() {
     });
   }, []);
 
-  // Apply theme & audio volume settings
+  // Fullscreen toggle + sync with Escape / browser fullscreenchange
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+
+    const current = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+    try {
+      if (!current) {
+        if (root.requestFullscreen) await root.requestFullscreen();
+        else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+        await tryLockLandscapeOrientation();
+      } else {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // Ignore user-gesture or unsupported Fullscreen API rejections cleanly
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const active = Boolean(doc.fullscreenElement ?? doc.webkitFullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        setZenMode(false);
+      }
+    };
+
+    const onViewportResize = () => {
+      setIsPortrait(isPortraitViewport());
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'f' || e.key === 'F') {
+        if (screenRef.current === 'playing') {
+          e.preventDefault();
+          void toggleFullscreen();
+        }
+      }
+    };
+
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    window.addEventListener('resize', onViewportResize);
+    window.addEventListener('orientationchange', onViewportResize);
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      window.removeEventListener('resize', onViewportResize);
+      window.removeEventListener('orientationchange', onViewportResize);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [toggleFullscreen]);
+
+  // Apply theme, quality & audio volume settings
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
     const meta = document.querySelector('meta[name="theme-color"]');
@@ -173,17 +339,150 @@ export function App() {
     }
   }, []);
 
-  const commitMove = useCallback(
+  // Apply an authoritative online room snapshot into local engine + React UI + 3D board
+  const applyOnlineRoomState = useCallback(
+    (room: RoomSnapshot, identityOverride?: RoomIdentity, animatedMove?: ChessMoveRecord) => {
+      const prevRoom = roomSnapshotRef.current;
+      const activeIdentity = identityOverride ?? roomIdentityRef.current;
+
+      setRoomSnapshot(room);
+      if (identityOverride) {
+        setRoomIdentity(identityOverride);
+      } else if (activeIdentity) {
+        const seat = activeIdentity.seat === 'host' ? room.host : room.guest;
+        if (seat && seat.color !== activeIdentity.color) {
+          setRoomIdentity({ ...activeIdentity, color: seat.color });
+        }
+      }
+
+      setRoomQueryParam(room.roomCode);
+      setMatchConfig({
+        mode: 'online',
+        difficulty: 'club',
+        playerColor:
+          (activeIdentity
+            ? (activeIdentity.seat === 'host' ? room.host.color : room.guest?.color) ??
+              activeIdentity.color
+            : 'w'),
+        timeControl: room.timeControl,
+        autoFlipLocal: false,
+      });
+
+      if (room.status === 'lobby') {
+        setScreen('lobby');
+        setInspectPly(null);
+        setPendingPromotion(null);
+        setGameOverDismissed(false);
+        return;
+      }
+
+      // Transition into playing or finished match
+      const nextState = roomSnapshotToGameState(room);
+      syncEngineToRoom(engineRef.current, room);
+      setGameState(nextState);
+      setWhiteTimeSec(room.clocks.whiteTimeMs / 1000);
+      setBlackTimeSec(room.clocks.blackTimeMs / 1000);
+
+      const enteringPlaying =
+        !prevRoom || prevRoom.status === 'lobby' || room.matchCount !== lastRoomMatchCountRef.current;
+
+      if (enteringPlaying) {
+        lastRoomMatchCountRef.current = room.matchCount;
+        setScreen('playing');
+        setInspectPly(null);
+        setPendingPromotion(null);
+        setGameOverDismissed(false);
+        setElapsedMatchSec(0);
+
+        // Auto-orient board to this player's assigned color on match start / rematch color swap
+        const mySeat = activeIdentity
+          ? activeIdentity.seat === 'host'
+            ? room.host
+            : room.guest
+          : null;
+        if (mySeat) {
+          setOrientation(mySeat.color);
+        }
+        sceneRef.current?.syncBoard(nextState.pieces, nextState.lastMove, nextState.checkedKingSquare);
+        sceneRef.current?.setSelection(null, []);
+        void tryLockLandscapeOrientation();
+        setLiveAnnouncement(`Online match ${room.matchCount} started.`);
+      } else if (animatedMove) {
+        setInspectPly(null);
+        sceneRef.current?.animateMove(animatedMove, nextState.pieces, nextState.checkedKingSquare);
+        playSoundForMove(animatedMove, nextState);
+        const sideWord = animatedMove.color === 'w' ? 'White' : 'Black';
+        setLiveAnnouncement(`${sideWord} played ${animatedMove.san}.`);
+      } else if (room.status === 'finished' && prevRoom?.status !== 'finished') {
+        setGameOverDismissed(false);
+        if (room.endReason === 'draw-agreement' || room.endReason === 'resignation') {
+          soundRef.current.playDraw();
+        }
+      }
+
+      if (room.status === 'finished' && prevRoom?.status !== 'finished') {
+        setGameOverDismissed(false);
+      }
+    },
+    [playSoundForMove]
+  );
+
+  // Lazy-init RoomClient helper
+  const ensureRoomClient = useCallback((): RoomClient => {
+    if (!roomClientRef.current) {
+      roomClientRef.current = new RoomClient({
+        onConnectionChange: (conn) => setConnectionState(conn),
+        onRoomJoined: (room, identity) => {
+          setRoomError(null);
+          applyOnlineRoomState(room, identity);
+        },
+        onRoomState: (room) => {
+          applyOnlineRoomState(room);
+        },
+        onMoveApplied: (room, move) => {
+          applyOnlineRoomState(room, undefined, move);
+        },
+        onRoomError: (_code, message) => {
+          setRoomError(message);
+          setLiveAnnouncement(message);
+        },
+        onRoomClosed: (reason) => {
+          setRoomSnapshot(null);
+          setRoomIdentity(null);
+          setRoomQueryParam(null);
+          setScreen('menu');
+          setRoomError(reason);
+          engineRef.current.reset(STANDARD_START_FEN);
+          const fresh = engineRef.current.getState();
+          setGameState(fresh);
+          sceneRef.current?.syncBoard(fresh.pieces, null, null);
+        },
+      });
+    }
+    return roomClientRef.current;
+  }, [applyOnlineRoomState]);
+
+  // Auto-reconnect saved room session on page reload
+  useEffect(() => {
+    const stored = loadStoredRoomSession();
+    if (!stored) return;
+    // If URL explicitly targets a different room code, do not hijack with old session
+    const urlCode = readInviteCodeFromUrl();
+    if (urlCode && urlCode !== stored.roomId) return;
+
+    const client = ensureRoomClient();
+    client.reconnectRoom(stored.roomId, stored.playerToken);
+  }, [ensureRoomClient]);
+
+  const commitOfflineMove = useCallback(
     (from: string, to: string, promotion?: PromotionPiece): ChessMoveRecord | null => {
       const record = engineRef.current.makeMove({ from, to, promotion });
       if (!record) return null;
 
       const nextState = engineRef.current.getState();
       setGameState(nextState);
-      setSelectedSquare(null);
       setInspectPly(null);
 
-      // Apply Fisher time increment to the side that just moved
       const inc = matchConfigRef.current.timeControl.incrementSeconds;
       if (inc > 0 && matchConfigRef.current.timeControl.initialSeconds > 0) {
         if (record.color === 'w') setWhiteTimeSec((t) => t + inc);
@@ -193,7 +492,11 @@ export function App() {
       sceneRef.current?.animateMove(record, nextState.pieces, nextState.checkedKingSquare);
       playSoundForMove(record, nextState);
 
-      if (matchConfigRef.current.mode === 'local' && matchConfigRef.current.autoFlipLocal && !nextState.isGameOver) {
+      if (
+        matchConfigRef.current.mode === 'local' &&
+        matchConfigRef.current.autoFlipLocal &&
+        !nextState.isGameOver
+      ) {
         setOrientation(nextState.turn);
       }
 
@@ -215,6 +518,28 @@ export function App() {
     [playSoundForMove]
   );
 
+  const dispatchMove = useCallback(
+    (from: string, to: string, promotion?: PromotionPiece): boolean => {
+      if (matchConfigRef.current.mode === 'online') {
+        const room = roomSnapshotRef.current;
+        const id = roomIdentityRef.current;
+        if (!room || !id || room.status !== 'playing') return false;
+        const myColor = id.seat === 'host' ? room.host.color : room.guest?.color;
+        if (myColor !== room.turn) return false;
+        // Validate locally first to avoid sending obviously illegal drops
+        const legal = engineRef.current.getLegalMovesForSquare(from);
+        if (!legal.some((m) => m.to === to)) return false;
+
+        sceneRef.current?.setSelection(null, []);
+        roomClientRef.current?.makeMove(from, to, room.history.length, promotion);
+        return true;
+      }
+
+      return commitOfflineMove(from, to, promotion) !== null;
+    },
+    [commitOfflineMove]
+  );
+
   const handleSceneSquareSelect = useCallback((square: string) => {
     if (screenRef.current !== 'playing' || inspectPlyRef.current !== null || aiThinkingRef.current) {
       return;
@@ -224,14 +549,18 @@ export function App() {
 
     const cfg = matchConfigRef.current;
     if (cfg.mode === 'ai' && state.turn !== cfg.playerColor) return;
+    if (cfg.mode === 'online') {
+      const room = roomSnapshotRef.current;
+      const id = roomIdentityRef.current;
+      const myColor = id && room ? (id.seat === 'host' ? room.host.color : room.guest?.color) : null;
+      if (!myColor || state.turn !== myColor) return;
+    }
 
     const piece = state.pieces.find((p) => p.square === square);
     if (piece && piece.color === state.turn) {
       const legal = engineRef.current.getLegalMovesForSquare(square);
-      setSelectedSquare(square);
       sceneRef.current?.setSelection(square, legal);
     } else {
-      setSelectedSquare(null);
       sceneRef.current?.setSelection(null, []);
     }
   }, []);
@@ -246,6 +575,12 @@ export function App() {
 
       const cfg = matchConfigRef.current;
       if (cfg.mode === 'ai' && state.turn !== cfg.playerColor) return;
+      if (cfg.mode === 'online') {
+        const room = roomSnapshotRef.current;
+        const id = roomIdentityRef.current;
+        const myColor = id && room ? (id.seat === 'host' ? room.host.color : room.guest?.color) : null;
+        if (!myColor || state.turn !== myColor) return;
+      }
 
       if (engineRef.current.needsPromotion(from, to)) {
         setPendingPromotion({ from, to, color: state.turn });
@@ -253,14 +588,11 @@ export function App() {
         return;
       }
 
-      const moved = commitMove(from, to);
-      if (!moved) {
-        // Deselect if illegal drop
-        setSelectedSquare(null);
+      if (!dispatchMove(from, to)) {
         sceneRef.current?.setSelection(null, []);
       }
     },
-    [commitMove]
+    [dispatchMove]
   );
 
   // Lazy-mount Three.js 3D renderer after initial paint
@@ -291,8 +623,10 @@ export function App() {
           renderer.setCameraOptions({
             mode: settings.cameraMode,
             orientation,
-            idleOrbit: screenRef.current === 'menu',
+            idleOrbit: screenRef.current !== 'playing',
             idleOrbitPaused: orbitPaused,
+            zenMode: false,
+            landscapeWings: screenRef.current === 'playing',
           });
         } catch {
           setSceneError('3D WebGL context is unavailable on this device. Use keyboard move input below.');
@@ -310,12 +644,14 @@ export function App() {
       sceneRef.current = null;
       aiClientRef.current?.dispose();
       aiClientRef.current = null;
+      roomClientRef.current?.dispose();
+      roomClientRef.current = null;
       soundRef.current.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Synchronize camera mode, orientation, idle orbit, and interactive permissions with 3D scene
+  // Synchronize camera mode, orientation, wings/zen framing, and interactive permissions
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -324,9 +660,11 @@ export function App() {
     scene.setCameraOptions({
       mode: settings.cameraMode,
       orientation,
-      idleOrbit: screen === 'menu',
+      idleOrbit: screen !== 'playing',
       idleOrbitPaused: orbitPaused,
       modalCovered,
+      zenMode,
+      landscapeWings: screen === 'playing' && !isPortrait,
     });
 
     const canInteract =
@@ -336,14 +674,27 @@ export function App() {
       inspectPly === null &&
       !pendingPromotion;
 
+    const onlineColor =
+      roomIdentity && roomSnapshot
+        ? roomIdentity.seat === 'host'
+          ? roomSnapshot.host.color
+          : (roomSnapshot.guest?.color ?? null)
+        : null;
+
     const draggableColor =
-      matchConfig.mode === 'local' ? gameState.turn : matchConfig.playerColor;
+      matchConfig.mode === 'local'
+        ? gameState.turn
+        : matchConfig.mode === 'online'
+          ? onlineColor
+          : matchConfig.playerColor;
 
     scene.setInteraction(canInteract, canInteract ? draggableColor : null);
   }, [
     screen,
     orientation,
     orbitPaused,
+    zenMode,
+    isPortrait,
     settings.cameraMode,
     settingsOpen,
     fenEditorOpen,
@@ -354,6 +705,8 @@ export function App() {
     pendingPromotion,
     matchConfig.mode,
     matchConfig.playerColor,
+    roomIdentity,
+    roomSnapshot,
   ]);
 
   // Trigger off-main-thread AI Worker whenever it is the engine's turn
@@ -375,7 +728,7 @@ export function App() {
         if (cancelled) return;
         setAiThinking(false);
         if (suggestion) {
-          commitMove(suggestion.from, suggestion.to, suggestion.promotion);
+          commitOfflineMove(suggestion.from, suggestion.to, suggestion.promotion);
         }
       } catch {
         if (!cancelled) setAiThinking(false);
@@ -399,12 +752,70 @@ export function App() {
     inspectPly,
     settings.reduceMotion,
     getAiClient,
-    commitMove,
+    commitOfflineMove,
   ]);
 
-  // Chess clock & elapsed timer tick (pauses on menu, settings modal, or game over)
+  // Synchronized Online Clocks + 30s Opponent Disconnect Grace Countdown
   useEffect(() => {
-    if (screen !== 'playing' || gameState.isGameOver || settingsOpen || fenEditorOpen) {
+    if (matchConfig.mode !== 'online' || !roomSnapshot) {
+      setOpponentDisconnectSec(null);
+      return;
+    }
+
+    const updateOnlineTimers = () => {
+      const serverNow = roomClientRef.current?.getServerNow() ?? Date.now();
+      const isUnlimited = roomSnapshot.timeControl.initialSeconds === 0;
+
+      let wMs = roomSnapshot.clocks.whiteTimeMs;
+      let bMs = roomSnapshot.clocks.blackTimeMs;
+      if (!isUnlimited && roomSnapshot.status === 'playing' && roomSnapshot.clocks.turnStartedAt) {
+        // clocks.whiteTimeMs/blackTimeMs in snapshot were evaluated at clocks.serverNow
+        const deltaSinceSnap = Math.max(0, serverNow - roomSnapshot.clocks.serverNow);
+        if (roomSnapshot.turn === 'w') wMs = Math.max(0, wMs - deltaSinceSnap);
+        else bMs = Math.max(0, bMs - deltaSinceSnap);
+      }
+      setWhiteTimeSec(wMs / 1000);
+      setBlackTimeSec(bMs / 1000);
+
+      // Compute opponent 30s grace countdown if disconnected mid-match
+      const oppSeat =
+        roomIdentity?.seat === 'host' ? roomSnapshot.guest : roomSnapshot.host;
+      if (
+        roomSnapshot.status === 'playing' &&
+        oppSeat &&
+        !oppSeat.connected &&
+        oppSeat.disconnectedAt !== null
+      ) {
+        const remainingMs = Math.max(
+          0,
+          roomSnapshot.disconnectGraceMs - (serverNow - oppSeat.disconnectedAt)
+        );
+        setOpponentDisconnectSec(Math.ceil(remainingMs / 1000));
+      } else {
+        setOpponentDisconnectSec(null);
+      }
+    };
+
+    updateOnlineTimers();
+    const interval = window.setInterval(() => {
+      updateOnlineTimers();
+      if (roomSnapshot.status === 'playing') {
+        setElapsedMatchSec((s) => s + 0.1);
+      }
+    }, 100);
+
+    return () => window.clearInterval(interval);
+  }, [matchConfig.mode, roomSnapshot, roomIdentity]);
+
+  // Offline Chess Clock tick (pauses on menu, settings modal, or game over)
+  useEffect(() => {
+    if (
+      matchConfig.mode === 'online' ||
+      screen !== 'playing' ||
+      gameState.isGameOver ||
+      settingsOpen ||
+      fenEditorOpen
+    ) {
       return;
     }
 
@@ -451,6 +862,7 @@ export function App() {
 
     return () => window.clearInterval(interval);
   }, [
+    matchConfig.mode,
     screen,
     gameState.isGameOver,
     gameState.turn,
@@ -460,14 +872,16 @@ export function App() {
     matchConfig.timeControl.initialSeconds,
   ]);
 
-  const startMatch = useCallback((config: MatchConfig) => {
+  const startOfflineMatch = useCallback((config: MatchConfig) => {
     aiClientRef.current?.cancelCurrent();
     setAiThinking(false);
     setHintLoading(false);
     setPendingPromotion(null);
     setInspectPly(null);
-    setSelectedSquare(null);
     setGameOverDismissed(false);
+    setRotateDismissed(false);
+    setRoomSnapshot(null);
+    setRoomIdentity(null);
 
     const startFen = config.initialFen ?? STANDARD_START_FEN;
     engineRef.current.reset(startFen);
@@ -483,23 +897,42 @@ export function App() {
 
     sceneRef.current?.syncBoard(next.pieces, next.lastMove, next.checkedKingSquare);
     sceneRef.current?.setSelection(null, []);
+    void tryLockLandscapeOrientation();
     setLiveAnnouncement('Match started.');
   }, []);
 
   const handleStartFromFen = useCallback(
     (fen: string) => {
       setFenEditorOpen(false);
-      startMatch({
+      startOfflineMatch({
         ...matchConfig,
+        mode: matchConfig.mode === 'online' ? 'local' : matchConfig.mode,
         initialFen: fen,
       });
     },
-    [matchConfig, startMatch]
+    [matchConfig, startOfflineMatch]
+  );
+
+  const handleCreateOnlineRoom = useCallback(
+    (params: { displayName: string; timeControlId: string; hostColorChoice: PlayerColorChoice }) => {
+      setRoomError(null);
+      const client = ensureRoomClient();
+      client.createRoom(params.displayName, params.timeControlId, params.hostColorChoice);
+    },
+    [ensureRoomClient]
+  );
+
+  const handleJoinOnlineRoom = useCallback(
+    (params: { roomCode: string; displayName: string }) => {
+      setRoomError(null);
+      const client = ensureRoomClient();
+      client.joinRoom(params.roomCode, params.displayName);
+    },
+    [ensureRoomClient]
   );
 
   const handleInspectPly = useCallback((ply: number | null) => {
     setInspectPly(ply);
-    setSelectedSquare(null);
     sceneRef.current?.setSelection(null, []);
     sceneRef.current?.setHintArrow(null);
 
@@ -513,14 +946,13 @@ export function App() {
   }, []);
 
   const handleUndo = useCallback(() => {
+    if (matchConfig.mode === 'online') return;
     aiClientRef.current?.cancelCurrent();
     setAiThinking(false);
     setPendingPromotion(null);
     setInspectPly(null);
-    setSelectedSquare(null);
 
     const current = engineRef.current.getState();
-    // In AI mode, undo back to the player's turn (2 plies if engine already replied)
     const steps =
       matchConfig.mode === 'ai' &&
       current.turn === matchConfig.playerColor &&
@@ -545,6 +977,7 @@ export function App() {
   }, [matchConfig]);
 
   const handleHint = useCallback(async () => {
+    if (matchConfig.mode === 'online') return;
     if (gameState.isGameOver || aiThinking || hintLoading || inspectPly !== null) return;
     setHintLoading(true);
     try {
@@ -557,10 +990,40 @@ export function App() {
     } finally {
       setHintLoading(false);
     }
-  }, [gameState.isGameOver, gameState.fen, aiThinking, hintLoading, inspectPly, getAiClient]);
+  }, [matchConfig.mode, gameState.isGameOver, gameState.fen, aiThinking, hintLoading, inspectPly, getAiClient]);
 
   const handleKeyboardMoveSubmit = useCallback(
     (input: string): string | null => {
+      if (matchConfig.mode === 'online') {
+        const room = roomSnapshotRef.current;
+        const id = roomIdentityRef.current;
+        const myColor = id && room ? (id.seat === 'host' ? room.host.color : room.guest?.color) : null;
+        if (!room || !myColor || room.turn !== myColor) {
+          return 'Wait for your opponent to move.';
+        }
+        // Validate on a scratch engine copy so local state stays authoritative to server
+        const probe = new ChessGameEngine(room.fen);
+        const parsed = probe.tryMoveFromInput(input);
+        if (parsed.error) return parsed.error;
+        if (parsed.needsPromotion) {
+          setPendingPromotion({
+            from: parsed.needsPromotion.from,
+            to: parsed.needsPromotion.to,
+            color: room.turn,
+          });
+          return null;
+        }
+        if (parsed.move) {
+          roomClientRef.current?.makeMove(
+            parsed.move.from,
+            parsed.move.to,
+            room.history.length,
+            parsed.move.promotion
+          );
+        }
+        return null;
+      }
+
       const result = engineRef.current.tryMoveFromInput(input);
       if (result.error) return result.error;
       if (result.needsPromotion) {
@@ -574,7 +1037,6 @@ export function App() {
       if (result.move) {
         const nextState = engineRef.current.getState();
         setGameState(nextState);
-        setSelectedSquare(null);
         setInspectPly(null);
 
         const inc = matchConfig.timeControl.incrementSeconds;
@@ -596,6 +1058,10 @@ export function App() {
   );
 
   const handleResign = useCallback(() => {
+    if (matchConfig.mode === 'online') {
+      roomClientRef.current?.resign();
+      return;
+    }
     aiClientRef.current?.cancelCurrent();
     const loser: PieceColor =
       matchConfig.mode === 'ai' ? matchConfig.playerColor : gameState.turn;
@@ -608,6 +1074,11 @@ export function App() {
   }, [matchConfig, gameState.turn]);
 
   const handleOfferDraw = useCallback(() => {
+    if (matchConfig.mode === 'online') {
+      roomClientRef.current?.offerDraw();
+      setLiveAnnouncement('Draw offer sent to opponent.');
+      return;
+    }
     aiClientRef.current?.cancelCurrent();
     engineRef.current.agreeDraw();
     const next = engineRef.current.getState();
@@ -615,36 +1086,80 @@ export function App() {
     setGameOverDismissed(false);
     soundRef.current.playDraw();
     setLiveAnnouncement('Match ended in an agreed draw.');
-  }, []);
+  }, [matchConfig.mode]);
 
   const handleReturnToMenu = useCallback(() => {
+    if (matchConfig.mode === 'online' || roomSnapshotRef.current) {
+      roomClientRef.current?.leaveRoom();
+      saveStoredRoomSession(null);
+      setRoomSnapshot(null);
+      setRoomIdentity(null);
+      setRoomQueryParam(null);
+      lastRoomMatchCountRef.current = 0;
+    }
     aiClientRef.current?.cancelCurrent();
     setAiThinking(false);
     setInspectPly(null);
     setPendingPromotion(null);
+    setZenMode(false);
     setScreen('menu');
     engineRef.current.reset(STANDARD_START_FEN);
     const fresh = engineRef.current.getState();
     setGameState(fresh);
     sceneRef.current?.syncBoard(fresh.pieces, null, null);
-  }, []);
+  }, [matchConfig.mode]);
 
-  const whiteLabel =
-    matchConfig.mode === 'ai'
+  const isOnlineRoom = matchConfig.mode === 'online' && roomSnapshot !== null;
+  const onlineMyColor =
+    roomIdentity && roomSnapshot
+      ? roomIdentity.seat === 'host'
+        ? roomSnapshot.host.color
+        : (roomSnapshot.guest?.color ?? null)
+      : null;
+
+  const whiteLabel = isOnlineRoom
+    ? roomSnapshot.host.color === 'w'
+      ? `${roomSnapshot.host.name}${roomIdentity?.seat === 'host' ? ' (You)' : ''}`
+      : `${roomSnapshot.guest?.name ?? 'Guest'}${roomIdentity?.seat === 'guest' ? ' (You)' : ''}`
+    : matchConfig.mode === 'ai'
       ? matchConfig.playerColor === 'w'
         ? 'You'
         : `Engine (${DIFFICULTY_PRESETS[matchConfig.difficulty].label})`
       : 'White Player';
 
-  const blackLabel =
-    matchConfig.mode === 'ai'
+  const blackLabel = isOnlineRoom
+    ? roomSnapshot.host.color === 'b'
+      ? `${roomSnapshot.host.name}${roomIdentity?.seat === 'host' ? ' (You)' : ''}`
+      : `${roomSnapshot.guest?.name ?? 'Guest'}${roomIdentity?.seat === 'guest' ? ' (You)' : ''}`
+    : matchConfig.mode === 'ai'
       ? matchConfig.playerColor === 'b'
         ? 'You'
         : `Engine (${DIFFICULTY_PRESETS[matchConfig.difficulty].label})`
       : 'Black Player';
 
+  const myRematchRequested = isOnlineRoom
+    ? roomIdentity?.seat === 'host'
+      ? roomSnapshot.rematchVotes.host
+      : roomSnapshot.rematchVotes.guest
+    : false;
+  const opponentRematchRequested = isOnlineRoom
+    ? roomIdentity?.seat === 'host'
+      ? roomSnapshot.rematchVotes.guest
+      : roomSnapshot.rematchVotes.host
+    : false;
+  const opponentConnected = isOnlineRoom
+    ? roomIdentity?.seat === 'host'
+      ? Boolean(roomSnapshot.guest?.connected)
+      : roomSnapshot.host.connected
+    : true;
+
+  const showRotatePrompt =
+    screen === 'playing' && isPortrait && isTouchDevice() && !rotateDismissed;
+
   return (
-    <div className={`app-shell ${screen === 'menu' ? 'app-shell--menu' : ''}`}>
+    <div
+      className={`app-shell ${screen !== 'playing' ? 'app-shell--menu' : ''} ${zenMode ? 'app-shell--zen' : ''}`}
+    >
       <a className="skip-link" href="#main-content">
         Skip to controls
       </a>
@@ -725,15 +1240,32 @@ export function App() {
         ) : null}
       </div>
 
-      {/* Main Menu OR In-Game HUD */}
+      {/* Main Menu, Pre-Game Room Lobby, OR Landscape In-Game HUD */}
       {screen === 'menu' ? (
         <MainMenu
           autoFlipDefault={settings.autoFlipLocal}
           orbitPaused={orbitPaused}
+          initialInviteCode={initialInviteCode}
+          roomError={roomError}
+          roomConnecting={connectionState === 'connecting'}
+          onClearRoomError={() => setRoomError(null)}
           onToggleOrbit={() => setOrbitPaused((p) => !p)}
-          onStartMatch={startMatch}
+          onStartMatch={startOfflineMatch}
+          onCreateOnlineRoom={handleCreateOnlineRoom}
+          onJoinOnlineRoom={handleJoinOnlineRoom}
           onOpenFenEditor={() => setFenEditorOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+        />
+      ) : screen === 'lobby' && roomSnapshot && roomIdentity ? (
+        <RoomLobby
+          room={roomSnapshot}
+          identity={roomIdentity}
+          connectionState={connectionState}
+          errorMessage={roomError}
+          onToggleReady={(ready) => roomClientRef.current?.setReady(ready)}
+          onSwapColors={() => roomClientRef.current?.swapColors()}
+          onStartMatch={() => roomClientRef.current?.startMatch()}
+          onLeaveRoom={handleReturnToMenu}
         />
       ) : (
         <main id="main-content" style={{ display: 'contents' }}>
@@ -750,6 +1282,18 @@ export function App() {
             inspectPly={inspectPly}
             cameraMode={settings.cameraMode}
             muted={settings.muted}
+            isFullscreen={isFullscreen}
+            zenMode={zenMode}
+            showRotatePrompt={showRotatePrompt}
+            isOnlineRoom={isOnlineRoom}
+            onlineRoomCode={roomSnapshot?.roomCode ?? null}
+            onlineMyColor={onlineMyColor}
+            connectionState={connectionState}
+            opponentDisconnectCountdownSec={opponentDisconnectSec}
+            drawOfferFrom={roomSnapshot?.drawOfferFrom ?? null}
+            onDismissRotatePrompt={() => setRotateDismissed(true)}
+            onToggleFullscreen={() => void toggleFullscreen()}
+            onToggleZen={() => setZenMode((z) => !z)}
             onInspectPly={handleInspectPly}
             onUndo={handleUndo}
             onHint={handleHint}
@@ -760,6 +1304,7 @@ export function App() {
             onToggleMute={() => updateSettings({ muted: !settings.muted })}
             onOpenSettings={() => setSettingsOpen(true)}
             onOfferDraw={handleOfferDraw}
+            onRespondDraw={(accept) => roomClientRef.current?.respondDraw(accept)}
             onResign={handleResign}
             onMainMenu={handleReturnToMenu}
             onKeyboardMoveSubmit={handleKeyboardMoveSubmit}
@@ -792,7 +1337,7 @@ export function App() {
           onSelect={(piece) => {
             const { from, to } = pendingPromotion;
             setPendingPromotion(null);
-            commitMove(from, to, piece);
+            dispatchMove(from, to, piece);
           }}
           onCancel={() => setPendingPromotion(null)}
         />
@@ -804,7 +1349,17 @@ export function App() {
         whiteLabel={whiteLabel}
         blackLabel={blackLabel}
         elapsedMatchSeconds={elapsedMatchSec}
-        onRematch={() => startMatch({ ...matchConfig, initialFen: undefined })}
+        isOnlineRoom={isOnlineRoom}
+        myRematchRequested={myRematchRequested}
+        opponentRematchRequested={opponentRematchRequested}
+        opponentConnected={opponentConnected}
+        onRematch={() => {
+          if (isOnlineRoom) {
+            roomClientRef.current?.requestRematch();
+          } else {
+            startOfflineMatch({ ...matchConfig, initialFen: undefined });
+          }
+        }}
         onMainMenu={handleReturnToMenu}
         onReviewBoard={() => setGameOverDismissed(true)}
       />

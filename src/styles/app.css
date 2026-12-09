@@ -98,22 +98,19 @@ select {
 }
 
 /* ============================================================
-   App Shell & 3-State Responsive Layout (R-03)
+   App Shell & Landscape-First Responsive Layout (R-03)
    ============================================================ */
 
 .app-shell {
   position: relative;
   width: 100%;
-  min-height: 100dvh;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 356px;
-  grid-template-rows: 100dvh;
+  height: 100dvh;
   background-color: var(--bg-canvas);
-  overflow-x: clip;
+  overflow: hidden;
 }
 
 .app-shell--menu {
-  grid-template-columns: 1fr;
+  overflow-x: clip;
 }
 
 .stage-pane {
@@ -156,23 +153,87 @@ select {
   opacity: 1;
 }
 
-/* Floating top-left stage status bar (history review banner, AI thinking, pause idle orbit) */
+/* Floating top-center stage status bar (history review banner, AI thinking, check) */
 .stage-floating-top {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
-  right: max(12px, env(safe-area-inset-right));
-  z-index: 6;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100% - 24px));
+  z-index: 14;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
   pointer-events: none;
 }
 
 .stage-floating-top > * {
   pointer-events: auto;
+}
+
+/* Top-right corner Maximize/Fullscreen + Zen HUD controls (always reachable) */
+.stage-corner-controls {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-control-btn {
+  background: var(--bg-surface);
+  border-color: var(--border);
+  padding: 6px 12px;
+  font-size: 0.82rem;
+}
+
+.zen-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--tap-min);
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.zen-clock-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+/* Non-intrusive Rotate to Landscape prompt on touch portrait screens */
+.rotate-banner {
+  position: fixed;
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  bottom: max(10px, env(safe-area-inset-bottom));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow-modal);
+  font-size: 0.84rem;
+}
+
+.rotate-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
 }
 
 .status-banner {
@@ -269,11 +330,148 @@ select {
 .mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 6px;
   background: var(--bg-surface);
   padding: 4px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
+}
+
+.mode-tabs--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Room Lobby & Connection Status UI */
+.room-lobby-card {
+  width: min(500px, 100%);
+}
+
+.lobby-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.room-code-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.room-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.room-code-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+
+.room-copy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lobby-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lobby-seat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.lobby-waiting {
+  width: 100%;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.turn-tag--muted {
+  background: var(--bg-surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+}
+
+.conn-pill--ok {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.conn-pill--warn {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.room-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.room-tag {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.draw-offer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--accent);
+}
+
+.draw-offer-text {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.draw-offer-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 .mode-tab {
@@ -464,19 +662,51 @@ select {
 }
 
 /* ============================================================
-   In-Game HUD Rail (Solid Architectural Surfaces)
+   In-Game Landscape Side Wings (Flanking Unobstructed 3D Board)
    ============================================================ */
 
-.hud-rail {
-  height: 100dvh;
-  background: var(--bg-surface);
-  border-left: 1px solid var(--border-subtle);
+.hud-wing {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 12;
+  background: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
-  padding: 14px;
-  gap: 12px;
+  padding: 12px;
+  gap: 10px;
   min-width: 0;
   overflow: hidden;
+  transition: transform 220ms ease, opacity 200ms ease;
+}
+
+.hud-wing--left {
+  left: max(12px, env(safe-area-inset-left));
+  width: clamp(220px, 18vw, 276px);
+  bottom: auto;
+  max-height: calc(100dvh - 24px);
+}
+
+.hud-wing--right {
+  right: max(12px, env(safe-area-inset-right));
+  top: calc(max(12px, env(safe-area-inset-top)) + 54px);
+  width: clamp(248px, 20vw, 296px);
+}
+
+.hud-wing--hidden.hud-wing--left {
+  transform: translateX(calc(-100% - 24px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hud-wing--hidden.hud-wing--right {
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
 }
 
 .hud-brand-bar {
@@ -1008,90 +1238,77 @@ select {
 }
 
 /* ============================================================
-   Tablet State (680px to 1079px)
+   Compact Landscape Phone / Tablet (< 900px landscape)
    ============================================================ */
 
-@media (max-width: 1079px) {
-  .app-shell:not(.app-shell--menu) {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(420px, 1fr) auto;
-    height: auto;
-    min-height: 100dvh;
+@media (max-width: 899px) and (orientation: landscape) {
+  .hud-wing--left {
+    width: clamp(190px, 24vw, 232px);
+    padding: 8px;
+    gap: 8px;
   }
 
-  .stage-pane {
-    min-height: min(62dvh, 640px);
+  .hud-wing--right {
+    width: clamp(210px, 26vw, 250px);
+    padding: 8px;
+    gap: 8px;
   }
 
-  .hud-rail {
-    height: auto;
-    border-left: none;
-    border-top: 1px solid var(--border-subtle);
-    padding: 14px 16px max(16px, env(safe-area-inset-bottom));
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-
-  .hud-brand-bar {
-    grid-column: 1 / -1;
-  }
-
-  .history-panel {
-    grid-column: 1 / -1;
-    max-height: 190px;
-  }
-
-  .keyboard-move-form,
-  .action-grid {
-    grid-column: 1 / -1;
-  }
-
-  .action-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+  .stage-control-label {
+    display: none;
   }
 }
 
 /* ============================================================
-   Mobile State (< 680px, verified down to 320px)
+   Portrait Tablet & Mobile (< 900px portrait, down to 320px)
    ============================================================ */
 
-@media (max-width: 679px) {
-  .menu-overlay {
-    align-items: flex-end;
-    justify-content: center;
-    padding: 12px 12px max(16px, env(safe-area-inset-bottom));
-  }
-
-  .menu-card {
-    padding: 18px;
-    gap: 14px;
-  }
-
-  .menu-secondary-row {
-    grid-template-columns: 1fr;
-  }
-
-  .menu-orbit-control {
-    top: max(10px, env(safe-area-inset-top));
-    right: 10px;
-    bottom: auto;
-  }
-
+@media (max-width: 899px) and (orientation: portrait) {
   .app-shell:not(.app-shell--menu) {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(320px, 52dvh) auto;
+    height: auto;
+    min-height: 100dvh;
+    overflow-y: auto;
+    overflow-x: clip;
+    display: flex;
+    flex-direction: column;
   }
 
   .stage-pane {
-    min-height: 320px;
+    height: min(52dvh, 460px);
+    min-height: 300px;
+    flex-shrink: 0;
   }
 
-  .hud-rail {
-    display: flex;
-    flex-direction: column;
-    padding: 10px 12px max(14px, env(safe-area-inset-bottom));
+  .stage-control-label {
+    display: none;
+  }
+
+  .hud-wing {
+    position: static;
+    width: 100%;
+    max-height: none;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    background: var(--bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    padding: 10px 12px;
     gap: 10px;
+  }
+
+  .hud-wing--left {
+    border-top: 1px solid var(--border-subtle);
+    border-bottom: none;
+  }
+
+  .hud-wing--right {
+    border-top: none;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  .hud-wing--hidden {
+    display: none;
   }
 
   .history-panel {
@@ -1119,6 +1336,27 @@ select {
   .action-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .menu-overlay {
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px 12px max(16px, env(safe-area-inset-bottom));
+  }
+
+  .menu-card {
+    padding: 18px;
+    gap: 14px;
+  }
+
+  .menu-secondary-row {
+    grid-template-columns: 1fr;
+  }
+
+  .menu-orbit-control {
+    top: max(10px, env(safe-area-inset-top));
+    right: 10px;
+    bottom: auto;
   }
 
   .promotion-grid {

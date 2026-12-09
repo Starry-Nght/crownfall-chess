@@ -5,6 +5,7 @@ import type {
   PieceColor,
   PieceType,
 } from '../types';
+import type { ConnectionState } from '../net/roomClient';
 import {
   CameraIcon,
   CloseIcon,
@@ -12,12 +13,16 @@ import {
   FlipIcon,
   HintIcon,
   HistoryIcon,
+  MaximizeIcon,
   PIECE_NAME,
   PIECE_UNICODE,
+  RestoreIcon,
+  RotateDeviceIcon,
   SettingsIcon,
   SoundOffIcon,
   SoundOnIcon,
   UndoIcon,
+  ZenIcon,
 } from './Icons';
 
 interface GameHUDProps {
@@ -33,6 +38,18 @@ interface GameHUDProps {
   inspectPly: number | null;
   cameraMode: CameraMode;
   muted: boolean;
+  isFullscreen: boolean;
+  zenMode: boolean;
+  showRotatePrompt: boolean;
+  isOnlineRoom: boolean;
+  onlineRoomCode: string | null;
+  onlineMyColor: PieceColor | null;
+  connectionState: ConnectionState;
+  opponentDisconnectCountdownSec: number | null;
+  drawOfferFrom: PieceColor | null;
+  onDismissRotatePrompt: () => void;
+  onToggleFullscreen: () => void;
+  onToggleZen: () => void;
   onInspectPly: (ply: number | null) => void;
   onUndo: () => void;
   onHint: () => void;
@@ -41,6 +58,7 @@ interface GameHUDProps {
   onToggleMute: () => void;
   onOpenSettings: () => void;
   onOfferDraw: () => void;
+  onRespondDraw: (accept: boolean) => void;
   onResign: () => void;
   onMainMenu: () => void;
   onKeyboardMoveSubmit: (input: string) => string | null;
@@ -66,6 +84,18 @@ export function GameHUD({
   inspectPly,
   cameraMode,
   muted,
+  isFullscreen,
+  zenMode,
+  showRotatePrompt,
+  isOnlineRoom,
+  onlineRoomCode,
+  onlineMyColor,
+  connectionState,
+  opponentDisconnectCountdownSec,
+  drawOfferFrom,
+  onDismissRotatePrompt,
+  onToggleFullscreen,
+  onToggleZen,
   onInspectPly,
   onUndo,
   onHint,
@@ -74,6 +104,7 @@ export function GameHUD({
   onToggleMute,
   onOpenSettings,
   onOfferDraw,
+  onRespondDraw,
   onResign,
   onMainMenu,
   onKeyboardMoveSubmit,
@@ -84,14 +115,12 @@ export function GameHUD({
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const historyListRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-scroll move history to latest ply when a new move lands
   useEffect(() => {
     if (historyListRef.current && inspectPly === null) {
       historyListRef.current.scrollTop = historyListRef.current.scrollHeight;
     }
   }, [state.history.length, inspectPly]);
 
-  // Close mobile history drawer with Escape
   useEffect(() => {
     if (!mobileHistoryOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -101,13 +130,18 @@ export function GameHUD({
     return () => window.removeEventListener('keydown', onKey);
   }, [mobileHistoryOpen]);
 
-  // Reset resign confirmation when turn or game changes
   useEffect(() => {
     setConfirmResign(false);
   }, [state.history.length, state.isGameOver]);
 
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation === 'w' ? 'w' : 'b';
+
+  const isMyOnlineTurn = !isOnlineRoom || onlineMyColor === state.turn;
+  const incomingDrawOffer =
+    isOnlineRoom && drawOfferFrom !== null && onlineMyColor !== null && drawOfferFrom !== onlineMyColor;
+  const outgoingDrawOffer =
+    isOnlineRoom && drawOfferFrom !== null && onlineMyColor !== null && drawOfferFrom === onlineMyColor;
 
   const renderPlayerCard = (color: PieceColor) => {
     const isWhite = color === 'w';
@@ -172,7 +206,6 @@ export function GameHUD({
     );
   };
 
-  // Group ply list into classical White/Black move pairs
   const movePairs: Array<{
     turnNumber: number;
     white?: (typeof state.history)[number];
@@ -199,226 +232,346 @@ export function GameHUD({
     }
   };
 
+  const connectionLabel =
+    connectionState === 'reconnecting'
+      ? 'Reconnecting…'
+      : connectionState === 'disconnected'
+        ? 'Disconnected'
+        : opponentDisconnectCountdownSec !== null
+          ? `Opponent Disconnected (${opponentDisconnectCountdownSec}s)`
+          : 'Connected';
+
+  const connectionTone =
+    connectionState !== 'connected' || opponentDisconnectCountdownSec !== null
+      ? 'conn-pill--warn'
+      : 'conn-pill--ok';
+
   return (
-    <aside className="hud-rail" aria-label="Match controls and history">
-      <header className="hud-brand-bar">
-        <h1 className="hud-brand-title">Crownfall Chess</h1>
-        <div className="hud-top-actions">
-          <button
-            type="button"
-            className="btn btn--icon mobile-history-trigger"
-            aria-label="Open move history"
-            aria-expanded={mobileHistoryOpen}
-            onClick={() => setMobileHistoryOpen((v) => !v)}
-          >
-            <HistoryIcon />
-            <span>Moves</span>
-          </button>
-          <button type="button" className="btn btn--icon" onClick={onMainMenu}>
-            Menu
-          </button>
-        </div>
-      </header>
-
-      {renderPlayerCard(topColor)}
-
-      <section
-        className={`history-panel ${mobileHistoryOpen ? 'history-panel--mobile-open' : ''}`}
-        aria-label="Move history"
-      >
-        <div className="history-header">
-          <h2 className="history-heading">Move History ({state.history.length})</h2>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {inspectPly !== null ? (
-              <button
-                type="button"
-                className="btn"
-                style={{ minHeight: 34, padding: '4px 10px', fontSize: '0.78rem' }}
-                onClick={() => onInspectPly(null)}
-              >
-                Live
-              </button>
-            ) : null}
-            {mobileHistoryOpen ? (
-              <button
-                type="button"
-                className="btn btn--icon"
-                style={{ minHeight: 34, minWidth: 34 }}
-                aria-label="Close move history"
-                onClick={() => setMobileHistoryOpen(false)}
-              >
-                <CloseIcon size={15} />
-              </button>
+    <>
+      {/* Floating Top-Right Fullscreen & Zen Tabletop Controls */}
+      <div className="stage-corner-controls" role="group" aria-label="Display controls">
+        {zenMode ? (
+          <div className="zen-clock-pill" aria-label="Compact match clock">
+            <span>{state.turn === 'w' ? 'W' : 'B'} Turn</span>
+            {!isUnlimitedClock ? (
+              <span className="zen-clock-nums">
+                {formatClock(whiteTimeSec)} / {formatClock(blackTimeSec)}
+              </span>
             ) : null}
           </div>
-        </div>
+        ) : null}
 
-        <div className="history-list" ref={historyListRef}>
-          {movePairs.length === 0 ? (
-            <p className="history-empty">
-              No moves yet. Select a piece on the board or enter a move below.
-            </p>
-          ) : (
-            movePairs.map((pair) => (
-              <div key={pair.turnNumber} className="history-row">
-                <span className="history-turn-num">{pair.turnNumber}.</span>
-                {pair.white ? (
-                  <button
-                    type="button"
-                    className={`history-ply-btn ${activePly === pair.white.ply ? 'history-ply-btn--active' : ''}`}
-                    onClick={() =>
-                      onInspectPly(
-                        pair.white!.ply === state.history.length ? null : pair.white!.ply
-                      )
-                    }
-                  >
-                    {pair.white.san}
-                  </button>
-                ) : (
-                  <span />
-                )}
-                {pair.black ? (
-                  <button
-                    type="button"
-                    className={`history-ply-btn ${activePly === pair.black.ply ? 'history-ply-btn--active' : ''}`}
-                    onClick={() =>
-                      onInspectPly(
-                        pair.black!.ply === state.history.length ? null : pair.black!.ply
-                      )
-                    }
-                  >
-                    {pair.black.san}
-                  </button>
-                ) : (
-                  <span />
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      {renderPlayerCard(bottomColor)}
-
-      <form className="keyboard-move-form" onSubmit={handleMoveFormSubmit} noValidate>
-        <label className="sr-only" htmlFor="keyboard-move-input">
-          Enter chess move in algebraic or coordinate notation
-        </label>
-        <input
-          id="keyboard-move-input"
-          name="moveNotation"
-          type="text"
-          className="text-input"
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="Move: e2e4 or Nf3…"
-          value={moveText}
-          disabled={state.isGameOver || aiThinking || inspectPly !== null}
-          onChange={(e) => {
-            setMoveText(e.target.value);
-            if (moveError) setMoveError(null);
-          }}
-        />
         <button
-          type="submit"
-          className="btn"
-          disabled={state.isGameOver || aiThinking || inspectPly !== null}
+          type="button"
+          className={`btn btn--icon stage-control-btn ${zenMode ? 'action-btn--active' : ''}`}
+          aria-pressed={zenMode}
+          aria-label={zenMode ? 'Show HUD panels' : 'Collapse HUD for Zen tabletop view'}
+          title="Collapse / Show HUD"
+          onClick={onToggleZen}
         >
-          Play
+          <ZenIcon />
+          <span className="stage-control-label">{zenMode ? 'Show HUD' : 'Zen'}</span>
         </button>
-      </form>
-      {moveError ? (
-        <p className="inline-error" role="alert">
-          {moveError}
-        </p>
+
+        <button
+          type="button"
+          className={`btn btn--icon stage-control-btn ${isFullscreen ? 'action-btn--active' : ''}`}
+          aria-pressed={isFullscreen}
+          aria-label={isFullscreen ? 'Exit fullscreen (F)' : 'Maximize fullscreen (F)'}
+          title={isFullscreen ? 'Restore window (F)' : 'Maximize fullscreen (F)'}
+          onClick={onToggleFullscreen}
+        >
+          {isFullscreen ? <RestoreIcon /> : <MaximizeIcon />}
+          <span className="stage-control-label">{isFullscreen ? 'Restore' : 'Fullscreen'}</span>
+        </button>
+      </div>
+
+      {/* Non-intrusive Rotate Device prompt on coarse-pointer portrait screens */}
+      {showRotatePrompt ? (
+        <div className="rotate-banner" role="status">
+          <div className="rotate-banner-text">
+            <RotateDeviceIcon />
+            <span>Rotate device to landscape for full tabletop view.</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn--icon"
+            style={{ minHeight: 36, minWidth: 36 }}
+            aria-label="Dismiss rotate suggestion"
+            onClick={onDismissRotatePrompt}
+          >
+            <CloseIcon size={14} />
+          </button>
+        </div>
       ) : null}
 
-      <div className="action-grid" role="toolbar" aria-label="Game actions">
-        <button
-          type="button"
-          className="action-btn"
-          onClick={onUndo}
-          disabled={state.history.length === 0 || aiThinking}
+      {/* Left Side Wing (Opponent card, brand, room status & draw offer) */}
+      <aside
+        className={`hud-wing hud-wing--left ${zenMode ? 'hud-wing--hidden' : ''}`}
+        aria-label="Opponent and room status"
+      >
+        <header className="hud-brand-bar">
+          <h1 className="hud-brand-title">Crownfall Chess</h1>
+          <div className="hud-top-actions">
+            <button
+              type="button"
+              className="btn btn--icon mobile-history-trigger"
+              aria-label="Open move history"
+              aria-expanded={mobileHistoryOpen}
+              onClick={() => setMobileHistoryOpen((v) => !v)}
+            >
+              <HistoryIcon />
+              <span>Moves</span>
+            </button>
+            <button type="button" className="btn btn--icon" onClick={onMainMenu}>
+              {isOnlineRoom ? 'Leave' : 'Menu'}
+            </button>
+          </div>
+        </header>
+
+        {isOnlineRoom ? (
+          <div className="room-meta-strip">
+            <span className="room-tag" translate="no">
+              Room {onlineRoomCode}
+            </span>
+            <span className={`conn-pill ${connectionTone}`} role="status">
+              {connectionLabel}
+            </span>
+          </div>
+        ) : null}
+
+        {renderPlayerCard(topColor)}
+
+        {incomingDrawOffer ? (
+          <div className="draw-offer-card" role="alert">
+            <p className="draw-offer-text">Opponent offered a draw.</p>
+            <div className="draw-offer-actions">
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => onRespondDraw(true)}
+              >
+                Accept Draw
+              </button>
+              <button type="button" className="btn" onClick={() => onRespondDraw(false)}>
+                Decline
+              </button>
+            </div>
+          </div>
+        ) : outgoingDrawOffer ? (
+          <div className="draw-offer-card" role="status">
+            <p className="draw-offer-text">Draw offer sent. Waiting for opponent…</p>
+          </div>
+        ) : null}
+      </aside>
+
+      {/* Right Side Wing (Your card, Move History, keyboard input & match actions) */}
+      <aside
+        className={`hud-wing hud-wing--right ${zenMode ? 'hud-wing--hidden' : ''}`}
+        aria-label="Match controls and history"
+      >
+        {renderPlayerCard(bottomColor)}
+
+        <section
+          className={`history-panel ${mobileHistoryOpen ? 'history-panel--mobile-open' : ''}`}
+          aria-label="Move history"
         >
-          <UndoIcon />
-          <span>Undo</span>
-        </button>
+          <div className="history-header">
+            <h2 className="history-heading">Move History ({state.history.length})</h2>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {inspectPly !== null ? (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ minHeight: 34, padding: '4px 10px', fontSize: '0.78rem' }}
+                  onClick={() => onInspectPly(null)}
+                >
+                  Live
+                </button>
+              ) : null}
+              {mobileHistoryOpen ? (
+                <button
+                  type="button"
+                  className="btn btn--icon"
+                  style={{ minHeight: 34, minWidth: 34 }}
+                  aria-label="Close move history"
+                  onClick={() => setMobileHistoryOpen(false)}
+                >
+                  <CloseIcon size={15} />
+                </button>
+              ) : null}
+            </div>
+          </div>
 
-        <button
-          type="button"
-          className="action-btn"
-          onClick={onHint}
-          disabled={state.isGameOver || aiThinking || hintLoading || inspectPly !== null}
-        >
-          <HintIcon />
-          <span>{hintLoading ? 'Hint…' : 'Hint'}</span>
-        </button>
+          <div className="history-list" ref={historyListRef}>
+            {movePairs.length === 0 ? (
+              <p className="history-empty">
+                No moves yet. Select a piece on the board or enter a move below.
+              </p>
+            ) : (
+              movePairs.map((pair) => (
+                <div key={pair.turnNumber} className="history-row">
+                  <span className="history-turn-num">{pair.turnNumber}.</span>
+                  {pair.white ? (
+                    <button
+                      type="button"
+                      className={`history-ply-btn ${activePly === pair.white.ply ? 'history-ply-btn--active' : ''}`}
+                      onClick={() =>
+                        onInspectPly(
+                          pair.white!.ply === state.history.length ? null : pair.white!.ply
+                        )
+                      }
+                    >
+                      {pair.white.san}
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  {pair.black ? (
+                    <button
+                      type="button"
+                      className={`history-ply-btn ${activePly === pair.black.ply ? 'history-ply-btn--active' : ''}`}
+                      onClick={() =>
+                        onInspectPly(
+                          pair.black!.ply === state.history.length ? null : pair.black!.ply
+                        )
+                      }
+                    >
+                      {pair.black.san}
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
 
-        <button type="button" className="action-btn" onClick={onFlipBoard}>
-          <FlipIcon />
-          <span>Flip</span>
-        </button>
+        <form className="keyboard-move-form" onSubmit={handleMoveFormSubmit} noValidate>
+          <label className="sr-only" htmlFor="keyboard-move-input">
+            Enter chess move in algebraic or coordinate notation
+          </label>
+          <input
+            id="keyboard-move-input"
+            name="moveNotation"
+            type="text"
+            className="text-input"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Move: e2e4 or Nf3…"
+            value={moveText}
+            disabled={state.isGameOver || aiThinking || inspectPly !== null || !isMyOnlineTurn}
+            onChange={(e) => {
+              setMoveText(e.target.value);
+              if (moveError) setMoveError(null);
+            }}
+          />
+          <button
+            type="submit"
+            className="btn"
+            disabled={state.isGameOver || aiThinking || inspectPly !== null || !isMyOnlineTurn}
+          >
+            Play
+          </button>
+        </form>
+        {moveError ? (
+          <p className="inline-error" role="alert">
+            {moveError}
+          </p>
+        ) : null}
 
-        <button
-          type="button"
-          className={`action-btn ${cameraMode === 'topdown' ? 'action-btn--active' : ''}`}
-          aria-pressed={cameraMode === 'topdown'}
-          onClick={onToggleCamera}
-        >
-          <CameraIcon />
-          <span>{cameraMode === 'topdown' ? '2D Lock' : '3D Cam'}</span>
-        </button>
+        <div className="action-grid" role="toolbar" aria-label="Game actions">
+          {!isOnlineRoom ? (
+            <>
+              <button
+                type="button"
+                className="action-btn"
+                onClick={onUndo}
+                disabled={state.history.length === 0 || aiThinking}
+              >
+                <UndoIcon />
+                <span>Undo</span>
+              </button>
 
-        <button
-          type="button"
-          className="action-btn"
-          aria-pressed={muted}
-          aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-          onClick={onToggleMute}
-        >
-          {muted ? <SoundOffIcon /> : <SoundOnIcon />}
-          <span>{muted ? 'Muted' : 'Audio'}</span>
-        </button>
+              <button
+                type="button"
+                className="action-btn"
+                onClick={onHint}
+                disabled={state.isGameOver || aiThinking || hintLoading || inspectPly !== null}
+              >
+                <HintIcon />
+                <span>{hintLoading ? 'Hint…' : 'Hint'}</span>
+              </button>
+            </>
+          ) : null}
 
-        <button type="button" className="action-btn" onClick={onOpenSettings}>
-          <SettingsIcon />
-          <span>Settings</span>
-        </button>
+          <button type="button" className="action-btn" onClick={onFlipBoard}>
+            <FlipIcon />
+            <span>Flip</span>
+          </button>
 
-        <button
-          type="button"
-          className="action-btn"
-          disabled={state.isGameOver}
-          onClick={onOfferDraw}
-        >
-          <span>Draw</span>
-        </button>
+          <button
+            type="button"
+            className={`action-btn ${cameraMode === 'topdown' ? 'action-btn--active' : ''}`}
+            aria-pressed={cameraMode === 'topdown'}
+            onClick={onToggleCamera}
+          >
+            <CameraIcon />
+            <span>{cameraMode === 'topdown' ? '2D Lock' : '3D Cam'}</span>
+          </button>
 
-        {!confirmResign ? (
           <button
             type="button"
             className="action-btn"
-            style={{ gridColumn: 'span 2' }}
-            disabled={state.isGameOver}
-            onClick={() => setConfirmResign(true)}
+            aria-pressed={muted}
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            onClick={onToggleMute}
           >
-            <FlagIcon />
-            <span>Resign</span>
+            {muted ? <SoundOffIcon /> : <SoundOnIcon />}
+            <span>{muted ? 'Muted' : 'Audio'}</span>
           </button>
-        ) : (
+
+          <button type="button" className="action-btn" onClick={onOpenSettings}>
+            <SettingsIcon />
+            <span>Settings</span>
+          </button>
+
           <button
             type="button"
-            className="btn btn--danger"
-            style={{ gridColumn: 'span 2', minHeight: 44 }}
-            onClick={() => {
-              setConfirmResign(false);
-              onResign();
-            }}
+            className="action-btn"
+            disabled={state.isGameOver || outgoingDrawOffer}
+            onClick={onOfferDraw}
           >
-            Confirm Resign
+            <span>{outgoingDrawOffer ? 'Offered' : 'Draw'}</span>
           </button>
-        )}
-      </div>
-    </aside>
+
+          {!confirmResign ? (
+            <button
+              type="button"
+              className="action-btn"
+              style={{ gridColumn: isOnlineRoom ? 'span 1' : 'span 2' }}
+              disabled={state.isGameOver}
+              onClick={() => setConfirmResign(true)}
+            >
+              <FlagIcon />
+              <span>Resign</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn--danger"
+              style={{ gridColumn: isOnlineRoom ? 'span 2' : 'span 2', minHeight: 44 }}
+              onClick={() => {
+                setConfirmResign(false);
+                onResign();
+              }}
+            >
+              Confirm Resign
+            </button>
+          )}
+        </div>
+      </aside>
+    </>
   );
 }

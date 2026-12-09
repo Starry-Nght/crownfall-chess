@@ -5,7 +5,7 @@ export type PromotionPiece = 'q' | 'r' | 'b' | 'n';
 export type ThemeId = 'obsidian' | 'nordic' | 'walnut' | 'cyber';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type CameraMode = '3d' | 'topdown';
-export type GameMode = 'ai' | 'local';
+export type GameMode = 'ai' | 'local' | 'online';
 export type DifficultyId = 'casual' | 'club' | 'master' | 'grandmaster';
 export type PlayerColorChoice = 'w' | 'b' | 'random';
 

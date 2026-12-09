@@ -132,6 +132,67 @@ export function FlagIcon({ size = 16 }: IconProps) {
   );
 }
 
+export function MaximizeIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M4 9V4h5" />
+      <path d="M20 9V4h-5" />
+      <path d="M4 15v5h5" />
+      <path d="M20 15v5h-5" />
+    </svg>
+  );
+}
+
+export function RestoreIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M9 4v5H4" />
+      <path d="M15 4v5h5" />
+      <path d="M9 20v-5H4" />
+      <path d="M15 20v-5h5" />
+    </svg>
+  );
+}
+
+export function ZenIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <rect x="3" y="4" width="18" height="16" rx="1" />
+      <line x1="8" y1="4" x2="8" y2="20" />
+      <line x1="16" y1="4" x2="16" y2="20" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ size = 15 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <rect x="9" y="9" width="11" height="11" rx="1" />
+      <path d="M5 15H4V4h11v1" />
+    </svg>
+  );
+}
+
+export function SwapIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M4 8h16" />
+      <path d="M16 4l4 4-4 4" />
+      <path d="M20 16H4" />
+      <path d="M8 12l-4 4 4 4" />
+    </svg>
+  );
+}
+
+export function RotateDeviceIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <rect x="4" y="7" width="16" height="10" rx="1" />
+      <path d="M17 4l3 3-3 3" />
+    </svg>
+  );
+}
+
 export const PIECE_UNICODE: Record<'w' | 'b', Record<PieceType, string>> = {
   w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
   b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' },

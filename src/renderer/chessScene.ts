@@ -169,6 +169,8 @@ export class ChessSceneRenderer {
   private orientation: PieceColor = 'w';
   private idleOrbit = true;
   private idleOrbitPaused = false;
+  private zenMode = false;
+  private landscapeWings = false;
   private reduceMotion = false;
   private checkmateOrbit = false;
   private checkmateTarget = new THREE.Vector3();
@@ -726,6 +728,8 @@ export class ChessSceneRenderer {
     idleOrbit?: boolean;
     idleOrbitPaused?: boolean;
     modalCovered?: boolean;
+    zenMode?: boolean;
+    landscapeWings?: boolean;
   }): void {
     if (options.mode !== undefined) {
       this.cameraMode = options.mode;
@@ -747,6 +751,12 @@ export class ChessSceneRenderer {
     }
     if (options.modalCovered !== undefined) {
       this.isModalCovered = options.modalCovered;
+    }
+    if (options.zenMode !== undefined) {
+      this.zenMode = options.zenMode;
+    }
+    if (options.landscapeWings !== undefined) {
+      this.landscapeWings = options.landscapeWings;
     }
     this.updateCameraTargets();
   }
@@ -1017,28 +1027,41 @@ export class ChessSceneRenderer {
   private updateCameraTargets(): void {
     const aspect = this.camera.aspect || 1;
     const narrowScale = aspect < 1.05 ? Math.min(1.52, 1.05 / Math.max(0.68, aspect)) : 1;
+    // In landscape mode with flanking side wings, pull back slightly so the board stays cleanly inside the center ~65% window;
+    // in Zen mode, glide gently closer for an immersive full-bleed tabletop view.
+    const wingScale =
+      this.idleOrbit || aspect < 1.15
+        ? 1.0
+        : this.zenMode
+          ? 0.92
+          : this.landscapeWings
+            ? aspect < 1.48
+              ? 1.26
+              : 1.16
+            : 1.0;
+    const scale = narrowScale * wingScale;
 
     if (this.cameraMode === 'topdown') {
       const zTiny = this.orientation === 'w' ? 0.02 : -0.02;
-      this.targetCamPos.set(0, 13.8 * narrowScale, zTiny);
+      this.targetCamPos.set(0, 13.8 * scale, zTiny);
       this.targetCamLook.set(0, 0, 0);
       return;
     }
 
     if (this.idleOrbit) {
-      const r = 10.6 * narrowScale;
+      const r = 10.6 * scale;
       const angle = this.orbitAngle;
-      this.targetCamPos.set(Math.sin(angle) * r, 7.2 * narrowScale, Math.cos(angle) * r);
+      this.targetCamPos.set(Math.sin(angle) * r, 7.2 * scale, Math.cos(angle) * r);
       this.targetCamLook.set(-1.3, 0.1, 0);
       return;
     }
 
     if (this.checkmateOrbit) {
-      const r = 6.4 * narrowScale;
+      const r = 6.4 * scale;
       const angle = this.orbitAngle;
       this.targetCamPos.set(
         this.checkmateTarget.x + Math.sin(angle) * r,
-        4.9 * narrowScale,
+        4.9 * scale,
         this.checkmateTarget.z + Math.cos(angle) * r
       );
       this.targetCamLook.copy(this.checkmateTarget);
@@ -1046,12 +1069,8 @@ export class ChessSceneRenderer {
     }
 
     const baseYaw = (this.orientation === 'w' ? 0 : Math.PI) + this.userYawOffset;
-    const radius = 9.6 * narrowScale;
-    this.targetCamPos.set(
-      Math.sin(baseYaw) * radius,
-      8.9 * narrowScale,
-      Math.cos(baseYaw) * radius
-    );
+    const radius = 9.6 * scale;
+    this.targetCamPos.set(Math.sin(baseYaw) * radius, 8.9 * scale, Math.cos(baseYaw) * radius);
     this.targetCamLook.set(0, 0, 0);
   }
 
@@ -1062,6 +1081,8 @@ export class ChessSceneRenderer {
     window.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('contextmenu', this.onContextMenu);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', this.onFullscreenChange);
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -1081,6 +1102,11 @@ export class ChessSceneRenderer {
   private onWindowResize = (): void => {
     if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
     this.resizeTimer = window.setTimeout(() => this.handleResizeNow(), 80);
+  };
+
+  private onFullscreenChange = (): void => {
+    this.handleResizeNow();
+    window.setTimeout(() => this.handleResizeNow(), 120);
   };
 
   private handleResizeNow(): void {
@@ -1318,6 +1344,8 @@ export class ChessSceneRenderer {
     window.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    document.removeEventListener('webkitfullscreenchange', this.onFullscreenChange);
     window.removeEventListener('resize', this.onWindowResize);
     this.resizeObserver?.disconnect();
 

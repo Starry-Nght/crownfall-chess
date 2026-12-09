@@ -114,4 +114,39 @@ describe('Crownfall Chess UI, Accessibility, and Match Flows', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByText(/No moves yet/i)).toBeInTheDocument();
   });
+
+  it('supports Fullscreen Maximize button, F hotkey, Zen HUD collapse, and Online Room menu', () => {
+    const reqFs = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(document.documentElement, 'requestFullscreen', {
+      configurable: true,
+      value: reqFs,
+    });
+
+    render(<App />);
+
+    // Online Room tab opens Create & Join forms
+    fireEvent.click(screen.getByRole('tab', { name: 'Online Room' }));
+    expect(screen.getByRole('button', { name: 'Create Online Room' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Join Room' }));
+    expect(screen.getByLabelText(/6-Character Room Code/i)).toBeInTheDocument();
+
+    // Enter match and test Zen HUD + Fullscreen hotkey
+    fireEvent.click(screen.getByRole('tab', { name: 'Pass & Play' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Pass & Play Match' }));
+
+    const zenBtn = screen.getByRole('button', { name: /Collapse HUD/i });
+    fireEvent.click(zenBtn);
+    expect(screen.getByRole('button', { name: /Show HUD panels/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    const fsBtn = screen.getByRole('button', { name: /Maximize fullscreen/i });
+    fireEvent.click(fsBtn);
+    expect(reqFs).toHaveBeenCalledTimes(1);
+
+    // Hotkey F triggers fullscreen when not focused in input
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(reqFs).toHaveBeenCalledTimes(2);
+  });
 });

@@ -1,0 +1,117 @@
+/*
+ * Crownfall Chess Design Tokens
+ * All foreground/background pairs verified >= 4.5:1 (normal text) and >= 3.0:1 (non-text borders/focus)
+ * via antislop-human contrast-check.py.
+ */
+
+:root,
+[data-theme='obsidian'] {
+  color-scheme: dark;
+  --bg-canvas: #0d0f12;
+  --bg-surface: #161920;
+  --bg-surface-2: #1f242e;
+  --bg-surface-hover: #282f3c;
+  --bg-overlay: rgba(13, 15, 18, 0.78);
+  --bg-glass: rgba(22, 25, 32, 0.84);
+  --text-primary: #f4efe6;
+  --text-muted: #b4b0a8;
+  --accent: #d4a853;
+  --accent-hover: #e2ba6a;
+  --accent-ink: #110e08;
+  --danger: #f06a6a;
+  --danger-surface: rgba(240, 106, 106, 0.14);
+  --border: #636b7e;
+  --border-subtle: #353b48;
+  --focus-ring: #f2c974;
+  --turn-glow: 0 0 0 1px var(--accent), 0 0 18px rgba(212, 168, 83, 0.24);
+  --check-glow: 0 0 0 1px var(--danger), 0 0 18px rgba(240, 106, 106, 0.28);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme='nordic'] {
+  color-scheme: light;
+  --bg-canvas: #f3f1ec;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #e6e2d8;
+  --bg-surface-hover: #dad4c7;
+  --bg-overlay: rgba(24, 26, 31, 0.48);
+  --bg-glass: rgba(255, 255, 255, 0.88);
+  --text-primary: #181a1f;
+  --text-muted: #4e535e;
+  --accent: #8a5a19;
+  --accent-hover: #734a13;
+  --accent-ink: #ffffff;
+  --danger: #b91c1c;
+  --danger-surface: rgba(185, 28, 28, 0.1);
+  --border: #6e737d;
+  --border-subtle: #cbc6bc;
+  --focus-ring: #1d4ed8;
+  --turn-glow: 0 0 0 2px var(--accent);
+  --check-glow: 0 0 0 2px var(--danger);
+  --shadow-modal: 0 20px 52px rgba(24, 26, 31, 0.22);
+}
+
+[data-theme='walnut'] {
+  color-scheme: dark;
+  --bg-canvas: #120e0b;
+  --bg-surface: #1b1511;
+  --bg-surface-2: #261e18;
+  --bg-surface-hover: #332820;
+  --bg-overlay: rgba(18, 14, 11, 0.78);
+  --bg-glass: rgba(27, 21, 17, 0.86);
+  --text-primary: #f6efe4;
+  --text-muted: #bfb3a3;
+  --accent: #dba952;
+  --accent-hover: #e7ba6a;
+  --accent-ink: #161009;
+  --danger: #f27474;
+  --danger-surface: rgba(242, 116, 116, 0.14);
+  --border: #756556;
+  --border-subtle: #3d3229;
+  --focus-ring: #f2c974;
+  --turn-glow: 0 0 0 1px var(--accent), 0 0 18px rgba(219, 169, 82, 0.24);
+  --check-glow: 0 0 0 1px var(--danger), 0 0 18px rgba(242, 116, 116, 0.28);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.62);
+}
+
+[data-theme='cyber'] {
+  color-scheme: dark;
+  --bg-canvas: #090b10;
+  --bg-surface: #121620;
+  --bg-surface-2: #1b2232;
+  --bg-surface-hover: #252f44;
+  --bg-overlay: rgba(6, 9, 15, 0.82);
+  --bg-glass: rgba(18, 22, 32, 0.86);
+  --text-primary: #eef6ff;
+  --text-muted: #a4b5cc;
+  --accent: #22d3ee;
+  --accent-hover: #38e2fa;
+  --accent-ink: #06131a;
+  --danger: #fb7185;
+  --danger-surface: rgba(251, 113, 133, 0.14);
+  --border: #586d8e;
+  --border-subtle: #2b384e;
+  --focus-ring: #38bdf8;
+  --turn-glow: 0 0 0 1px var(--accent), 0 0 18px rgba(34, 211, 238, 0.26);
+  --check-glow: 0 0 0 1px var(--danger), 0 0 18px rgba(251, 113, 133, 0.3);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.72);
+}
+
+:root {
+  --font-display: 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --tap-min: 44px;
+}

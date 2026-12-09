@@ -1,0 +1,147 @@
+import type { PieceType } from '../types';
+
+interface IconProps {
+  size?: number;
+}
+
+const baseProps = (size: number) => ({
+  width: size,
+  height: size,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.75,
+  strokeLinecap: 'square' as const,
+  strokeLinejoin: 'miter' as const,
+  'aria-hidden': true as const,
+});
+
+export function UndoIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M9 14L4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+  );
+}
+
+export function HintIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+export function FlipIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M7 4v16" />
+      <path d="M4 7l3-3 3 3" />
+      <path d="M17 20V4" />
+      <path d="M14 17l3 3 3-3" />
+    </svg>
+  );
+}
+
+export function CameraIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <rect x="3" y="6" width="18" height="12" rx="1" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export function SoundOnIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M4 9v6h4l5 4V5L8 9H4z" />
+      <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M19.5 6a8.5 8.5 0 0 1 0 12" />
+    </svg>
+  );
+}
+
+export function SoundOffIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M4 9v6h4l5 4V5L8 9H4z" />
+      <path d="M16 9l5 6" />
+      <path d="M21 9l-5 6" />
+    </svg>
+  );
+}
+
+export function SettingsIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <circle cx="9" cy="7" r="2" fill="var(--bg-surface)" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="15" cy="17" r="2" fill="var(--bg-surface)" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ size = 18 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M6 6l12 12" />
+      <path d="M18 6L6 18" />
+    </svg>
+  );
+}
+
+export function HistoryIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <line x1="8" y1="6" x2="20" y2="6" />
+      <line x1="8" y1="12" x2="20" y2="12" />
+      <line x1="8" y1="18" x2="20" y2="18" />
+      <line x1="4" y1="6" x2="5" y2="6" />
+      <line x1="4" y1="12" x2="5" y2="12" />
+      <line x1="4" y1="18" x2="5" y2="18" />
+    </svg>
+  );
+}
+
+export function PauseIcon({ size = 15 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <rect x="6" y="5" width="4" height="14" />
+      <rect x="14" y="5" width="4" height="14" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ size = 15 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <polygon points="7,5 19,12 7,19" />
+    </svg>
+  );
+}
+
+export function FlagIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M5 21V4h11l-2 4 2 4H5" />
+    </svg>
+  );
+}
+
+export const PIECE_UNICODE: Record<'w' | 'b', Record<PieceType, string>> = {
+  w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
+  b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' },
+};
+
+export const PIECE_NAME: Record<PieceType, string> = {
+  k: 'King',
+  q: 'Queen',
+  r: 'Rook',
+  b: 'Bishop',
+  n: 'Knight',
+  p: 'Pawn',
+};

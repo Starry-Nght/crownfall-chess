@@ -193,6 +193,65 @@ export function RotateDeviceIcon({ size = 16 }: IconProps) {
   );
 }
 
+export function EnergyBoltIcon({ size = 15 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <polygon points="13,2 4,14 11,14 10,22 20,10 13,10" />
+    </svg>
+  );
+}
+
+export function ShieldIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M12 3l7 3v5c0 4.8-3 8.4-7 10-4-1.6-7-5.2-7-10V6l7-3z" />
+    </svg>
+  );
+}
+
+export function LightningIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M14 2L5 13h6l-1 9 9-11h-6l1-9z" />
+    </svg>
+  );
+}
+
+export function BeamIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M4 20L20 4" />
+      <path d="M14 4h6v6" />
+      <circle cx="7" cy="17" r="2.2" />
+    </svg>
+  );
+}
+
+export function NovaIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <circle cx="12" cy="12" r="3.5" />
+      <line x1="12" y1="2" x2="12" y2="5.5" />
+      <line x1="12" y1="18.5" x2="12" y2="22" />
+      <line x1="2" y1="12" x2="5.5" y2="12" />
+      <line x1="18.5" y1="12" x2="22" y2="12" />
+      <line x1="4.9" y1="4.9" x2="7.4" y2="7.4" />
+      <line x1="16.6" y1="16.6" x2="19.1" y2="19.1" />
+      <line x1="19.1" y1="4.9" x2="16.6" y2="7.4" />
+      <line x1="7.4" y1="16.6" x2="4.9" y2="19.1" />
+    </svg>
+  );
+}
+
+export function AegisIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <polygon points="12,2 20,7 20,17 12,22 4,17 4,7" />
+      <path d="M9 12l2 2 4-4" />
+    </svg>
+  );
+}
+
 export const PIECE_UNICODE: Record<'w' | 'b', Record<PieceType, string>> = {
   w: { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' },
   b: { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' },

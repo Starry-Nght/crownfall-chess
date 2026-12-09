@@ -1,5 +1,5 @@
-import { searchBestMove, DIFFICULTY_PRESETS } from './aiSearch';
-import type { DifficultyId, PromotionPiece } from '../types';
+import { searchBestMove, DIFFICULTY_PRESETS, type AiSkillCast } from './aiSearch';
+import type { DifficultyId, PromotionPiece, SkillGameState } from '../types';
 
 export interface WorkerSearchRequest {
   type: 'search';
@@ -7,6 +7,7 @@ export interface WorkerSearchRequest {
   fen: string;
   difficulty: DifficultyId;
   isHint?: boolean;
+  skillState?: SkillGameState;
 }
 
 export interface WorkerCancelRequest {
@@ -20,6 +21,7 @@ export interface WorkerSearchResponse {
   type: 'result';
   searchId: number;
   bestMove: { from: string; to: string; promotion?: PromotionPiece } | null;
+  skillCast?: AiSkillCast;
   score: number;
   depthReached: number;
   nodesSearched: number;
@@ -45,12 +47,15 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     timeBudgetMs: preset.timeBudgetMs,
     randomnessCp: msg.isHint ? 0 : preset.randomnessCp,
     shouldAbort: () => activeSearchId !== msg.searchId,
+    skillState: msg.skillState,
+    allowSkills: !msg.isHint && msg.skillState?.variant === 'gambit',
   });
 
   const response: WorkerSearchResponse = {
     type: 'result',
     searchId: msg.searchId,
     bestMove: result.bestMove,
+    skillCast: result.skillCast,
     score: result.score,
     depthReached: result.depthReached,
     nodesSearched: result.nodesSearched,

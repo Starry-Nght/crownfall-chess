@@ -219,4 +219,121 @@ describe('RoomManager authoritative PvP room lifecycle', () => {
   it('normalizes room codes cleanly', () => {
     expect(normalizeRoomCode(' k7m9xp ')).toBe('K7M9XP');
   });
+
+  it('supports Crownfall Gambit variant toggle, authoritative skill cast sync, and clean reset on rematch', () => {
+    const manager = new RoomManager();
+    const created = manager.createRoom({
+      displayName: 'Host',
+      timeControlId: 'blitz-5-0',
+      hostColorChoice: 'w',
+      variant: 'classic',
+      now: 1000,
+    });
+    const code = created.identity.roomCode;
+    const hostTok = created.identity.playerToken;
+    const joined = manager.joinRoom({ roomCode: code, displayName: 'Guest', now: 1100 });
+    if (!joined.ok) throw new Error('join failed');
+    const guestTok = joined.identity.playerToken;
+
+    // Guest cannot toggle variant; Host switches to Gambit
+    const denied = manager.setVariant(code, guestTok, 'gambit', 1200);
+    expect(denied.ok).toBe(false);
+    const toggled = manager.setVariant(code, hostTok, 'gambit', 1250);
+    expect(toggled.ok).toBe(true);
+    if (toggled.ok) {
+      expect(toggled.room.variant).toBe('gambit');
+      expect(toggled.room.skills.variant).toBe('gambit');
+    }
+
+    manager.setReady(code, guestTok, true, 1300);
+    const started = manager.startMatch(code, hostTok, 1400);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(started.room.skills.w.energy).toBe(2);
+    expect(started.room.skills.b.energy).toBe(2);
+
+    // Out-of-turn cast rejected
+    const outOfTurn = manager.castSkill(code, guestTok, {
+      skillId: 'iron-phalanx',
+      sourceSquare: 'e7',
+      targetSquare: 'e7',
+      expectedPly: 0,
+      now: 1500,
+    });
+    expect(outOfTurn.ok).toBe(false);
+    if (!outOfTurn.ok) expect(outOfTurn.code).toBe('NOT_YOUR_TURN');
+
+    // Host (White) casts Iron Phalanx (Free Action, cost 2 -> energy 0) on e2, then still plays e2-e4
+    const cast1 = manager.castSkill(code, hostTok, {
+      skillId: 'iron-phalanx',
+      sourceSquare: 'e2',
+      targetSquare: 'e2',
+      expectedPly: 0,
+      now: 1600,
+    });
+    expect(cast1.ok).toBe(true);
+    if (cast1.ok) {
+      expect(cast1.cast.skillId).toBe('iron-phalanx');
+      expect(cast1.room.skills.w.energy).toBe(0);
+      expect(cast1.room.skills.statuses.some((s) => s.square === 'e2' && s.kind === 'shielded')).toBe(
+        true
+      );
+      expect(cast1.room.turn).toBe('w');
+    }
+
+    // Second skill in same turn rejected
+    const secondCast = manager.castSkill(code, hostTok, {
+      skillId: 'iron-phalanx',
+      sourceSquare: 'd2',
+      targetSquare: 'd2',
+      expectedPly: 0,
+      now: 1650,
+    });
+    expect(secondCast.ok).toBe(false);
+
+    // Host completes turn with e2-e4, shield carries to e4
+    const m1 = manager.applyMove(code, hostTok, {
+      from: 'e2',
+      to: 'e4',
+      expectedPly: 0,
+      now: 1700,
+    });
+    expect(m1.ok).toBe(true);
+    if (m1.ok) {
+      expect(m1.room.skills.b.energy).toBe(3); // +1 turn start energy for Black!
+      expect(m1.room.skills.statuses.some((s) => s.square === 'e4' && s.kind === 'shielded')).toBe(
+        true
+      );
+    }
+
+    // Guest (Black) has 3 energy and casts Phantom Blink (Turn Action) with g8 -> e5 (or f6/d7/etc.)
+    const cast2 = manager.castSkill(code, guestTok, {
+      skillId: 'phantom-blink',
+      sourceSquare: 'g8',
+      targetSquare: 'e5',
+      expectedPly: 1,
+      now: 1900,
+    });
+    expect(cast2.ok).toBe(true);
+    if (cast2.ok) {
+      expect(cast2.cast.actionType).toBe('turn');
+      expect(cast2.room.turn).toBe('w');
+      expect(cast2.room.skills.b.energy).toBe(0);
+      expect(cast2.room.skills.w.energy).toBe(1); // +1 turn start energy for White
+    }
+
+    // Resign and Rematch -> Gambit Energy, cooldowns, and statuses reset cleanly to 2/10
+    manager.resign(code, hostTok, 2000);
+    manager.requestRematch(code, hostTok, 2100);
+    const rematch = manager.requestRematch(code, guestTok, 2200);
+    expect(rematch.ok).toBe(true);
+    if (rematch.ok) {
+      expect(rematch.room.status).toBe('playing');
+      expect(rematch.room.variant).toBe('gambit');
+      expect(rematch.room.skills.w.energy).toBe(2);
+      expect(rematch.room.skills.b.energy).toBe(2);
+      expect(rematch.room.skills.statuses).toHaveLength(0);
+      expect(rematch.room.skills.w.cooldowns['iron-phalanx']).toBe(0);
+    }
+  });
 });

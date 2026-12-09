@@ -13,6 +13,9 @@ vi.mock('../renderer/chessScene', () => ({
     syncBoard() {}
     animateMove() {}
     setSelection() {}
+    setSkillTargeting() {}
+    syncSkillStatuses() {}
+    animateSkillCast() {}
     setHintArrow() {}
     dispose() {}
   },
@@ -148,5 +151,45 @@ describe('Crownfall Chess UI, Accessibility, and Match Flows', () => {
     // Hotkey F triggers fullscreen when not focused in input
     fireEvent.keyDown(window, { key: 'f' });
     expect(reqFs).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports Crownfall Gambit Skill Chess mode: Crown Energy, Iron Phalanx cast, Undo restore, and Esc cancel targeting', () => {
+    render(<App />);
+
+    // Select Pass & Play + Skill Chess (Gambit)
+    fireEvent.click(screen.getByRole('tab', { name: 'Pass & Play' }));
+    fireEvent.click(screen.getByRole('button', { name: /Skill Chess/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Pass & Play Match' }));
+
+    // Gambit Skill Dock and starting Crown Energy 2 / 10 appear
+    expect(screen.getByRole('heading', { name: 'Gambit Skills' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/White Player Crown Energy 2 of 10/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Black Player Crown Energy 2 of 10/i)).toBeInTheDocument();
+
+    // Cast Iron Phalanx (Cost 2, Free Action) -> Energy drops to 0 / 10 and Shielded badge appears
+    fireEvent.click(screen.getByRole('button', { name: /Cast Iron Phalanx/i }));
+    expect(screen.getByLabelText(/White Player Crown Energy 0 of 10/i)).toBeInTheDocument();
+    expect(screen.getByText(/Shielded/i)).toBeInTheDocument();
+
+    // Undo restores Energy back to 2 / 10 and clears Shielded status
+    fireEvent.click(screen.getByRole('button', { name: /Undo/i }));
+    expect(screen.getByLabelText(/White Player Crown Energy 2 of 10/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Shielded/i)).not.toBeInTheDocument();
+
+    // Advance one full move (e4, e5) so White gains +1 Energy (3 / 10) for Phantom Blink
+    const moveInput = screen.getByLabelText(/Enter chess move/i);
+    fireEvent.change(moveInput, { target: { value: 'e4' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    fireEvent.change(moveInput, { target: { value: 'e5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(screen.getByLabelText(/White Player Crown Energy 3 of 10/i)).toBeInTheDocument();
+
+    // Select Knight ability -> arm Phantom Blink targeting -> cancel cleanly with Escape
+    fireEvent.click(screen.getByRole('button', { name: /Knight: Phantom Blink/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Target Phantom Blink/i }));
+    expect(screen.getByRole('button', { name: /Cancel \(Esc\)/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: /Cancel \(Esc\)/i })).not.toBeInTheDocument();
   });
 });

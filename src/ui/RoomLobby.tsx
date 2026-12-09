@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { RoomIdentity, RoomSnapshot } from '../net/roomProtocol';
 import type { ConnectionState } from '../net/roomClient';
-import { CopyIcon, SwapIcon } from './Icons';
+import type { RuleVariant } from '../types';
+import { CopyIcon, EnergyBoltIcon, SwapIcon } from './Icons';
 
 interface RoomLobbyProps {
   room: RoomSnapshot;
@@ -10,6 +11,7 @@ interface RoomLobbyProps {
   errorMessage: string | null;
   onToggleReady: (ready: boolean) => void;
   onSwapColors: () => void;
+  onSetVariant: (variant: RuleVariant) => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
 }
@@ -21,6 +23,7 @@ export function RoomLobby({
   errorMessage,
   onToggleReady,
   onSwapColors,
+  onSetVariant,
   onStartMatch,
   onLeaveRoom,
 }: RoomLobbyProps) {
@@ -76,9 +79,37 @@ export function RoomLobby({
             </span>
           </div>
           <p className="menu-subtitle">
+            {room.variant === 'gambit' ? 'Skill Chess (Gambit)' : 'Classic Chess'} ·{' '}
             {room.timeControl.category}: {room.timeControl.label} · Match {room.matchCount}
           </p>
         </header>
+
+        {isHost ? (
+          <div className="field-group">
+            <span className="field-label" id="lobby-variant-label">
+              Ruleset
+            </span>
+            <div className="segmented-row" role="group" aria-labelledby="lobby-variant-label">
+              <button
+                type="button"
+                className="choice-btn"
+                aria-pressed={room.variant === 'classic'}
+                onClick={() => onSetVariant('classic')}
+              >
+                Classic Chess
+              </button>
+              <button
+                type="button"
+                className="choice-btn"
+                aria-pressed={room.variant === 'gambit'}
+                onClick={() => onSetVariant('gambit')}
+              >
+                <EnergyBoltIcon size={14} />
+                <span>Skill Chess (Gambit)</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div className="room-code-box" aria-label="Room invite details">
           <div className="room-code-row">

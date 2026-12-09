@@ -6,8 +6,12 @@ import type {
   PieceColor,
   PlayerColorChoice,
   PromotionPiece,
+  RuleVariant,
+  SkillCastRecord,
+  SkillGameState,
+  SkillId,
   TimeControl,
-} from '../types';
+} from '../types.ts';
 
 export type RoomSeatRole = 'host' | 'guest';
 export type RoomStatus = 'lobby' | 'playing' | 'finished';
@@ -31,6 +35,7 @@ export interface RoomClockSnapshot {
 export interface RoomSnapshot {
   roomCode: string;
   status: RoomStatus;
+  variant: RuleVariant;
   timeControl: TimeControl;
   host: RoomSeatSnapshot;
   guest: RoomSeatSnapshot | null;
@@ -52,6 +57,7 @@ export interface RoomSnapshot {
     checksWhite: number;
     checksBlack: number;
   };
+  skills: SkillGameState;
   clocks: RoomClockSnapshot;
   drawOfferFrom: PieceColor | null;
   rematchVotes: { host: boolean; guest: boolean };
@@ -81,6 +87,7 @@ export type ClientToServerMessage =
       displayName: string;
       timeControlId: string;
       hostColorChoice: PlayerColorChoice;
+      variant?: RuleVariant;
     }
   | {
       type: 'join_room';
@@ -94,12 +101,20 @@ export type ClientToServerMessage =
     }
   | { type: 'set_ready'; ready: boolean }
   | { type: 'swap_colors' }
+  | { type: 'set_variant'; variant: RuleVariant }
   | { type: 'start_match' }
   | {
       type: 'make_move';
       from: string;
       to: string;
       promotion?: PromotionPiece;
+      expectedPly: number;
+    }
+  | {
+      type: 'cast_skill';
+      skillId: SkillId;
+      sourceSquare: string;
+      targetSquare: string;
       expectedPly: number;
     }
   | { type: 'offer_draw' }
@@ -123,6 +138,11 @@ export type ServerToClientMessage =
       type: 'move_applied';
       room: RoomSnapshot;
       move: ChessMoveRecord;
+    }
+  | {
+      type: 'skill_cast';
+      room: RoomSnapshot;
+      cast: SkillCastRecord;
     }
   | {
       type: 'room_error';

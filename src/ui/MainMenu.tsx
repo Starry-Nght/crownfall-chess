@@ -5,6 +5,7 @@ import {
   type GameMode,
   type MatchConfig,
   type PlayerColorChoice,
+  type RuleVariant,
 } from '../types';
 import { DIFFICULTY_PRESETS } from '../workers/aiSearch';
 import { PauseIcon, PlayIcon, SettingsIcon } from './Icons';
@@ -22,6 +23,7 @@ interface MainMenuProps {
     displayName: string;
     timeControlId: string;
     hostColorChoice: PlayerColorChoice;
+    variant: RuleVariant;
   }) => void;
   onJoinOnlineRoom: (params: { roomCode: string; displayName: string }) => void;
   onOpenFenEditor: () => void;
@@ -45,6 +47,7 @@ export function MainMenu({
   onOpenSettings,
 }: MainMenuProps) {
   const [mode, setMode] = useState<GameMode>(initialInviteCode ? 'online' : 'ai');
+  const [variant, setVariant] = useState<RuleVariant>('classic');
   const [onlineAction, setOnlineAction] = useState<'create' | 'join'>(
     initialInviteCode ? 'join' : 'create'
   );
@@ -72,6 +75,7 @@ export function MainMenu({
       colorChoice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : colorChoice;
     onStartMatch({
       mode,
+      variant,
       difficulty,
       playerColor: mode === 'ai' ? resolvedColor : 'w',
       timeControl: selectedTimeControl,
@@ -87,6 +91,7 @@ export function MainMenu({
         displayName: displayName.trim() || 'Host',
         timeControlId,
         hostColorChoice: colorChoice,
+        variant,
       });
     } else {
       const cleaned = roomCodeInput.trim().toUpperCase();
@@ -187,6 +192,32 @@ export function MainMenu({
 
               {onlineAction === 'create' ? (
                 <>
+                  <div className="field-group">
+                    <span className="field-label" id="online-variant-label">
+                      Ruleset
+                    </span>
+                    <div className="segmented-row" role="group" aria-labelledby="online-variant-label">
+                      <button
+                        type="button"
+                        className="choice-btn"
+                        aria-pressed={variant === 'classic'}
+                        onClick={() => setVariant('classic')}
+                      >
+                        <span>Classic Chess</span>
+                        <span className="choice-meta">FIDE</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="choice-btn"
+                        aria-pressed={variant === 'gambit'}
+                        onClick={() => setVariant('gambit')}
+                      >
+                        <span>Skill Chess</span>
+                        <span className="choice-meta">Gambit</span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="field-group">
                     <span className="field-label" id="online-side-label">
                       Host Color
@@ -289,6 +320,32 @@ export function MainMenu({
           ) : (
             <>
               <div className="menu-form-grid">
+                <div className="field-group">
+                  <span className="field-label" id="offline-variant-label">
+                    Ruleset
+                  </span>
+                  <div className="segmented-row" role="group" aria-labelledby="offline-variant-label">
+                    <button
+                      type="button"
+                      className="choice-btn"
+                      aria-pressed={variant === 'classic'}
+                      onClick={() => setVariant('classic')}
+                    >
+                      <span>Classic Chess</span>
+                      <span className="choice-meta">FIDE</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="choice-btn"
+                      aria-pressed={variant === 'gambit'}
+                      onClick={() => setVariant('gambit')}
+                    >
+                      <span>Skill Chess</span>
+                      <span className="choice-meta">Gambit</span>
+                    </button>
+                  </div>
+                </div>
+
                 {mode === 'ai' ? (
                   <>
                     <div className="field-group">

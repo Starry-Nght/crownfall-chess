@@ -107,6 +107,7 @@ wss.on('connection', (ws) => {
         displayName: msg.displayName,
         timeControlId: msg.timeControlId,
         hostColorChoice: msg.hostColorChoice,
+        variant: msg.variant,
       });
       bindSocket(ws, created.identity.roomCode, created.identity.playerToken);
       send(ws, { type: 'room_joined', room: created.room, identity: created.identity });
@@ -166,6 +167,12 @@ wss.on('connection', (ws) => {
         else broadcast(binding.roomCode, { type: 'room_state', room: res.room });
         break;
       }
+      case 'set_variant': {
+        const res = manager.setVariant(binding.roomCode, binding.playerToken, msg.variant);
+        if (!res.ok) send(ws, { type: 'room_error', code: res.code, message: res.message });
+        else broadcast(binding.roomCode, { type: 'room_state', room: res.room });
+        break;
+      }
       case 'start_match': {
         const res = manager.startMatch(binding.roomCode, binding.playerToken);
         if (!res.ok) send(ws, { type: 'room_error', code: res.code, message: res.message });
@@ -188,6 +195,26 @@ wss.on('connection', (ws) => {
             type: 'move_applied',
             room: res.room,
             move: res.move,
+          });
+        }
+        break;
+      }
+      case 'cast_skill': {
+        const res = manager.castSkill(binding.roomCode, binding.playerToken, {
+          skillId: msg.skillId,
+          sourceSquare: msg.sourceSquare,
+          targetSquare: msg.targetSquare,
+          expectedPly: msg.expectedPly,
+        });
+        if (!res.ok) {
+          send(ws, { type: 'room_error', code: res.code, message: res.message });
+          const snap = manager.getRoomSnapshot(binding.roomCode);
+          if (snap) send(ws, { type: 'room_state', room: snap });
+        } else {
+          broadcast(binding.roomCode, {
+            type: 'skill_cast',
+            room: res.room,
+            cast: res.cast,
           });
         }
         break;

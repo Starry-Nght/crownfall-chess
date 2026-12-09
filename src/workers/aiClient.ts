@@ -1,10 +1,12 @@
-import type { DifficultyId, PromotionPiece } from '../types';
+import type { DifficultyId, PromotionPiece, SkillGameState } from '../types';
+import type { AiSkillCast } from './aiSearch';
 import type { WorkerRequest, WorkerSearchResponse } from './chessAi.worker';
 
 export interface AiMoveSuggestion {
-  from: string;
-  to: string;
+  from?: string;
+  to?: string;
   promotion?: PromotionPiece;
+  skillCast?: AiSkillCast;
   score: number;
   depthReached: number;
   nodesSearched: number;
@@ -33,14 +35,15 @@ export class ChessAiClient {
         if (!this.pending || data.searchId !== this.pending.searchId) return;
         const { resolve } = this.pending;
         this.pending = null;
-        if (data.aborted || !data.bestMove) {
+        if (data.aborted || (!data.bestMove && !data.skillCast)) {
           resolve(null);
           return;
         }
         resolve({
-          from: data.bestMove.from,
-          to: data.bestMove.to,
-          promotion: data.bestMove.promotion,
+          from: data.bestMove?.from,
+          to: data.bestMove?.to,
+          promotion: data.bestMove?.promotion,
+          skillCast: data.skillCast,
           score: data.score,
           depthReached: data.depthReached,
           nodesSearched: data.nodesSearched,
@@ -60,7 +63,8 @@ export class ChessAiClient {
   requestMove(
     fen: string,
     difficulty: DifficultyId,
-    isHint = false
+    isHint = false,
+    skillState?: SkillGameState
   ): Promise<AiMoveSuggestion | null> {
     this.cancelCurrent();
     const searchId = this.nextSearchId++;
@@ -74,6 +78,7 @@ export class ChessAiClient {
         fen,
         difficulty,
         isHint,
+        skillState,
       };
       worker.postMessage(req);
     });

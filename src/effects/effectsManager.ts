@@ -74,6 +74,12 @@ export class EffectsManager {
   private enPassantBurstFired = false;
   private enPassantBurstColor = 0xffffff;
 
+  // Reusable Skill VFX beam (Phase Beam / Phantom Blink arc / Siege Swap tether)
+  private readonly spellBeam: THREE.Mesh;
+  private readonly spellBeamMat: THREE.MeshBasicMaterial;
+  private spellBeamTimer = 0;
+  private spellBeamDuration = 0.48;
+
   // Hit-stop micro-pause and camera micro-shake state
   private hitStopRemaining = 0;
   private shakeTime = 0;
@@ -201,6 +207,18 @@ export class EffectsManager {
     this.enPassantSlash.visible = false;
     this.enPassantSlash.rotation.x = -Math.PI / 3;
     this.group.add(this.enPassantSlash);
+
+    // Pre-allocated directional spell beam (reused for Phase Beam, Phantom Blink arc, Siege Swap)
+    const spellBeamGeom = new THREE.BoxGeometry(0.14, 0.14, 1);
+    this.spellBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.spellBeam = new THREE.Mesh(spellBeamGeom, this.spellBeamMat);
+    this.spellBeam.visible = false;
+    this.group.add(this.spellBeam);
   }
 
   configure(quality: QualityPreset, effectsIntensityPercent: number, reduceMotion: boolean): void {
@@ -392,6 +410,99 @@ export class EffectsManager {
     this.spawnBurst(defeatedKingPos, goldHex, 48, 2.6, 6.4, 0.9, 5.2);
   }
 
+  triggerSpellBeam(from: THREE.Vector3, to: THREE.Vector3, colorHex: number): void {
+    const f = this.effectiveFactor();
+    if (f <= 0.01) return;
+    const diff = new THREE.Vector3().subVectors(to, from);
+    const len = Math.max(0.4, diff.length());
+    const mid = new THREE.Vector3().addVectors(from, to).multiplyScalar(0.5);
+    this.spellBeam.position.set(mid.x, 0.56, mid.z);
+    this.spellBeam.rotation.set(0, Math.atan2(diff.x, diff.z), 0);
+    this.spellBeam.scale.set(1, 1, len);
+    this.spellBeamMat.color.setHex(colorHex);
+    this.spellBeamMat.opacity = 0.92 * f;
+    this.spellBeam.visible = true;
+    this.spellBeamTimer = this.spellBeamDuration;
+  }
+
+  triggerShieldBounce(targetPos: THREE.Vector3, moveDir: THREE.Vector3): void {
+    const f = this.effectiveFactor();
+    if (f <= 0.01) return;
+    this.hitStopRemaining = 0.042 * Math.min(1, 0.5 + f * 0.5);
+    this.shakeTime = 0;
+    this.shakeDuration = 0.18;
+    this.shakeMagnitude = 0.12 * f;
+    this.shakeDirection.copy(moveDir).normalize();
+    this.spawnRing(targetPos, 0x38bdf8, 0.38, 2.2, 0.45, 0.9);
+    this.spawnBurst(targetPos, 0x7dd3fc, 28, 3.8, 3.8, 0.9, 9.5);
+  }
+
+  triggerSkillCastEffect(params: {
+    skillId: string;
+    sourcePos: THREE.Vector3;
+    targetPos: THREE.Vector3;
+    accentHex: number;
+    frozenPos?: THREE.Vector3;
+  }): void {
+    const f = this.effectiveFactor();
+    if (f <= 0.01) return;
+    const { skillId, sourcePos, targetPos, accentHex, frozenPos } = params;
+
+    if (skillId === 'iron-phalanx' || skillId === 'sovereign-aegis') {
+      this.spawnRing(sourcePos, accentHex, 0.35, 2.0, 0.5, 0.85);
+      this.spawnBurst(sourcePos, accentHex, 18, 2.1, 3.4, 0.65, 6.5);
+      return;
+    }
+
+    if (skillId === 'phantom-blink') {
+      this.hitStopRemaining = 0.036 * f;
+      this.shakeTime = 0;
+      this.shakeDuration = 0.18;
+      this.shakeMagnitude = 0.11 * f;
+      this.shakeDirection.subVectors(targetPos, sourcePos).normalize();
+      this.triggerSpellBeam(sourcePos, targetPos, accentHex);
+      this.spawnRing(sourcePos, accentHex, 0.35, 1.7, 0.4, 0.72);
+      this.spawnRing(targetPos, accentHex, 0.4, 2.6, 0.55, 0.9);
+      this.spawnBurst(targetPos, accentHex, 28, 3.4, 3.6, 0.85, 8.8);
+      if (frozenPos) {
+        this.spawnRing(frozenPos, 0x7dd3fc, 0.32, 1.9, 0.5, 0.85);
+        this.spawnBurst(frozenPos, 0x7dd3fc, 16, 2.4, 2.8, 0.7, 8.0);
+      }
+      return;
+    }
+
+    if (skillId === 'phase-beam') {
+      this.triggerSpellBeam(sourcePos, targetPos, accentHex);
+      this.spawnRing(targetPos, accentHex, 0.35, 2.2, 0.5, 0.88);
+      this.spawnBurst(targetPos, accentHex, 24, 3.0, 3.4, 0.8, 8.2);
+      return;
+    }
+
+    if (skillId === 'siege-swap') {
+      this.shakeTime = 0;
+      this.shakeDuration = 0.2;
+      this.shakeMagnitude = 0.13 * f;
+      this.shakeDirection.set(0, 1, 0);
+      this.triggerSpellBeam(sourcePos, targetPos, accentHex);
+      this.spawnRing(sourcePos, accentHex, 0.4, 2.3, 0.5, 0.86);
+      this.spawnRing(targetPos, accentHex, 0.4, 2.3, 0.5, 0.86);
+      this.spawnBurst(sourcePos, accentHex, 16, 2.6, 2.4, 0.75, 9.5);
+      this.spawnBurst(targetPos, accentHex, 16, 2.6, 2.4, 0.75, 9.5);
+      return;
+    }
+
+    if (skillId === 'royal-nova') {
+      this.hitStopRemaining = 0.036 * f;
+      this.shakeTime = 0;
+      this.shakeDuration = 0.22;
+      this.shakeMagnitude = 0.14 * f;
+      this.shakeDirection.set(0.5, 0.8, 0.3).normalize();
+      this.spawnRing(sourcePos, accentHex, 0.4, 3.8, 0.65, 0.92);
+      this.spawnRing(sourcePos, 0xf2c974, 0.3, 2.8, 0.5, 0.78);
+      this.spawnBurst(sourcePos, accentHex, 36, 4.4, 3.6, 0.9, 7.6);
+    }
+  }
+
   clearAll(): void {
     this.hitStopRemaining = 0;
     this.shakeTime = 0;
@@ -404,6 +515,8 @@ export class EffectsManager {
     this.enPassantTimer = 0;
     this.enPassantDelay = 0;
     this.enPassantSlash.visible = false;
+    this.spellBeamTimer = 0;
+    this.spellBeam.visible = false;
 
     this.particlePool.releaseAll((slot) => {
       slot.active = false;
@@ -425,6 +538,7 @@ export class EffectsManager {
       this.promoTimer > 0 ||
       this.enPassantDelay > 0 ||
       this.enPassantTimer > 0 ||
+      this.spellBeamTimer > 0 ||
       this.hitStopRemaining > 0 ||
       (this.shakeDuration > 0 && this.shakeTime < this.shakeDuration)
     );
@@ -548,6 +662,13 @@ export class EffectsManager {
       if (this.enPassantTimer === 0) this.enPassantSlash.visible = false;
     }
 
+    if (this.spellBeamTimer > 0) {
+      this.spellBeamTimer = Math.max(0, this.spellBeamTimer - dt);
+      const t = this.spellBeamTimer / this.spellBeamDuration;
+      this.spellBeamMat.opacity = 0.92 * t * this.effectiveFactor();
+      if (this.spellBeamTimer === 0) this.spellBeam.visible = false;
+    }
+
     return { inHitStop: false };
   }
 
@@ -564,5 +685,7 @@ export class EffectsManager {
     this.promoPillarMat.dispose();
     this.enPassantSlash.geometry.dispose();
     this.enPassantSlashMat.dispose();
+    this.spellBeam.geometry.dispose();
+    this.spellBeamMat.dispose();
   }
 }

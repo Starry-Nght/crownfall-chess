@@ -1,4 +1,11 @@
-import type { ChessMoveRecord, PlayerColorChoice, PromotionPiece } from '../types';
+import type {
+  ChessMoveRecord,
+  PlayerColorChoice,
+  PromotionPiece,
+  RuleVariant,
+  SkillCastRecord,
+  SkillId,
+} from '../types';
 import {
   ROOM_SESSION_STORAGE_KEY,
   type ClientToServerMessage,
@@ -17,6 +24,7 @@ export interface RoomClientEvents {
   onRoomJoined: (room: RoomSnapshot, identity: RoomIdentity) => void;
   onRoomState: (room: RoomSnapshot) => void;
   onMoveApplied: (room: RoomSnapshot, move: ChessMoveRecord) => void;
+  onSkillCast: (room: RoomSnapshot, cast: SkillCastRecord) => void;
   onRoomError: (code: RoomErrorCode, message: string) => void;
   onRoomClosed: (reason: string) => void;
 }
@@ -95,9 +103,14 @@ export class RoomClient {
     return this.identity;
   }
 
-  createRoom(displayName: string, timeControlId: string, hostColorChoice: PlayerColorChoice): void {
+  createRoom(
+    displayName: string,
+    timeControlId: string,
+    hostColorChoice: PlayerColorChoice,
+    variant: RuleVariant = 'classic'
+  ): void {
     if (this.supabaseTransport) {
-      this.supabaseTransport.createRoom(displayName, timeControlId, hostColorChoice);
+      this.supabaseTransport.createRoom(displayName, timeControlId, hostColorChoice, variant);
       return;
     }
     this.openWithMessage({
@@ -105,6 +118,7 @@ export class RoomClient {
       displayName,
       timeControlId,
       hostColorChoice,
+      variant,
     });
   }
 
@@ -148,6 +162,14 @@ export class RoomClient {
     this.send({ type: 'swap_colors' });
   }
 
+  setVariant(variant: RuleVariant): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.setVariant(variant);
+      return;
+    }
+    this.send({ type: 'set_variant', variant });
+  }
+
   startMatch(): void {
     if (this.supabaseTransport) {
       this.supabaseTransport.startMatch();
@@ -162,6 +184,19 @@ export class RoomClient {
       return;
     }
     this.send({ type: 'make_move', from, to, promotion, expectedPly });
+  }
+
+  castSkill(
+    skillId: SkillId,
+    sourceSquare: string,
+    targetSquare: string,
+    expectedPly: number
+  ): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.castSkill(skillId, sourceSquare, targetSquare, expectedPly);
+      return;
+    }
+    this.send({ type: 'cast_skill', skillId, sourceSquare, targetSquare, expectedPly });
   }
 
   offerDraw(): void {
@@ -314,6 +349,12 @@ export class RoomClient {
       if (msg.type === 'move_applied') {
         this.syncClockOffset(msg.room);
         this.events.onMoveApplied(msg.room, msg.move);
+        return;
+      }
+
+      if (msg.type === 'skill_cast') {
+        this.syncClockOffset(msg.room);
+        this.events.onSkillCast(msg.room, msg.cast);
         return;
       }
 

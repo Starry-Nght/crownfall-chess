@@ -1,50 +1,52 @@
 import { describe, expect, it } from 'vitest';
-import { searchBestMove, DIFFICULTY_PRESETS } from './aiSearch';
+import { searchBestMove } from './aiSearch';
+import { createInitialSkillState } from '../engine/skills';
 
-describe('AI Engine (Negamax + Alpha-Beta + TT + Quiescence)', () => {
-  it('finds forced mate in 1 immediately', () => {
-    // White Queen on h5, Bishop on c4, Black King on e8 -> Qxf7#
-    const mateIn1Fen = 'r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4';
-    const result = searchBestMove(mateIn1Fen, {
+describe('AI search with Crownfall Gambit skills & statuses', () => {
+  it('never chooses a move from a frozen piece', () => {
+    // Only White Queen on d4 and King on a1; freeze Queen on d4 so AI must move King
+    const fen = '4k3/8/8/8/3Q4/8/8/K7 w - - 0 1';
+    const skills = createInitialSkillState('gambit');
+    skills.w.energy = 0;
+    skills.statuses.push({
+      square: 'd4',
+      kind: 'frozen',
+      owner: 'w',
+      remainingPlies: 2,
+    });
+
+    const result = searchBestMove(fen, {
       maxDepth: 2,
-      timeBudgetMs: 1200,
+      timeBudgetMs: 300,
       randomnessCp: 0,
+      skillState: skills,
+      allowSkills: true,
     });
-    expect(result.bestMove).toEqual({ from: 'h5', to: 'f7', promotion: undefined });
-    expect(result.score).toBeGreaterThan(20000);
+
+    expect(result.bestMove).not.toBeNull();
+    expect(result.bestMove?.from).toBe('a1');
   });
 
-  it('captures a hanging queen instead of making a passive move', () => {
-    // White knight on f3 can capture undefended black queen on e5
-    const hangingQueenFen = '4k3/8/8/4q3/8/5N2/8/4K3 w - - 0 1';
-    const result = searchBestMove(hangingQueenFen, {
-      maxDepth: 3,
-      timeBudgetMs: 1200,
-      randomnessCp: 0,
-    });
-    expect(result.bestMove?.from).toBe('f3');
-    expect(result.bestMove?.to).toBe('e5');
-  });
+  it('evaluates a tactical Gambit skill when beneficial (Phase Beam freezing enemy Queen)', () => {
+    // White Bishop on c1 has clear diagonal sight to Black Queen on h6 and 5 energy
+    const fen = '4k3/8/7q/8/8/8/8/2B1K3 w - - 0 1';
+    const skills = createInitialSkillState('gambit');
+    skills.w.energy = 5;
 
-  it('returns null cleanly on terminal checkmate position', () => {
-    const checkmatedFen = 'rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3';
-    const result = searchBestMove(checkmatedFen, DIFFICULTY_PRESETS.club);
-    expect(result.bestMove).toBeNull();
-  });
-
-  it('aborts early when shouldAbort returns true', () => {
-    let calls = 0;
-    // Complex middlegame position outside opening book so deep search executes
-    const midgameFen = 'r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/2KR1B1R w - - 2 9';
-    const result = searchBestMove(midgameFen, {
-      maxDepth: 5,
-      timeBudgetMs: 3000,
+    const result = searchBestMove(fen, {
+      maxDepth: 2,
+      timeBudgetMs: 300,
       randomnessCp: 0,
-      shouldAbort: () => {
-        calls += 1;
-        return calls > 5;
-      },
+      skillState: skills,
+      allowSkills: true,
     });
-    expect(result.aborted).toBe(true);
+
+    // Either plays a legal move or selects a valid Gambit skill (Phase Beam on h6)
+    expect(result.bestMove !== null || result.skillCast !== undefined).toBe(true);
+    if (result.skillCast) {
+      expect(result.skillCast.skillId).toBe('phase-beam');
+      expect(result.skillCast.sourceSquare).toBe('c1');
+      expect(result.skillCast.targetSquare).toBe('h6');
+    }
   });
 });

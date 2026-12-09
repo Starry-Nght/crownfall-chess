@@ -1,15 +1,34 @@
-import { Chess, type Move } from 'chess.js';
-import type { DifficultyId, PromotionPiece } from '../types';
+import { Chess, type Move, type Square } from 'chess.js';
+import type {
+  DifficultyId,
+  PieceColor,
+  PromotionPiece,
+  SkillActionType,
+  SkillGameState,
+  SkillId,
+} from '../types.ts';
+import { ChessGameEngine } from '../engine/chessEngine.ts';
+import { getSkillForPiece, parseFenToGrid, squareToCoords } from '../engine/skills.ts';
+
+export interface AiSkillCast {
+  skillId: SkillId;
+  sourceSquare: string;
+  targetSquare: string;
+  actionType: SkillActionType;
+}
 
 export interface SearchConfig {
   maxDepth: number;
   timeBudgetMs: number;
   randomnessCp: number;
   shouldAbort?: () => boolean;
+  skillState?: SkillGameState;
+  allowSkills?: boolean;
 }
 
 export interface SearchResult {
   bestMove: { from: string; to: string; promotion?: PromotionPiece } | null;
+  skillCast?: AiSkillCast;
   score: number;
   depthReached: number;
   nodesSearched: number;
@@ -271,11 +290,256 @@ function scoreMoveForOrdering(move: Move, ttBestKey?: string): number {
   return score;
 }
 
+function filterGambitLegalMoves(moves: Move[], skillState?: SkillGameState): Move[] {
+  if (!skillState || skillState.variant !== 'gambit' || skillState.statuses.length === 0) {
+    return moves;
+  }
+  const frozenSquares = new Set(
+    skillState.statuses.filter((s) => s.kind === 'frozen').map((s) => s.square)
+  );
+  const disarmedSquares = new Set(
+    skillState.statuses.filter((s) => s.kind === 'disarmed').map((s) => s.square)
+  );
+  return moves.filter((m) => {
+    if (frozenSquares.has(m.from)) return false;
+    if (m.piece === 'p' && Boolean(m.captured) && disarmedSquares.has(m.from)) return false;
+    return true;
+  });
+}
+
+function evaluateGambitSkills(
+  fen: string,
+  skillState: SkillGameState
+): { freeSkill: { cast: AiSkillCast; score: number } | null; turnSkill: { cast: AiSkillCast; score: number } | null } {
+  const chess = new Chess(fen);
+  const turn = chess.turn() as PieceColor;
+  const enemy: PieceColor = turn === 'w' ? 'b' : 'w';
+  if (skillState.variant !== 'gambit' || skillState[turn].skillCastThisTurn) {
+    return { freeSkill: null, turnSkill: null };
+  }
+
+  const sim = new ChessGameEngine(fen, 'gambit');
+  sim.hydrateFromSnapshot(fen, fen, [], skillState);
+  const state = sim.getState();
+  if (state.isGameOver) {
+    return { freeSkill: null, turnSkill: null };
+  }
+
+  const grid = parseFenToGrid(fen);
+  const shieldedSquares = new Set(
+    skillState.statuses.filter((s) => s.kind === 'shielded').map((s) => s.square)
+  );
+  const frozenSquares = new Set(
+    skillState.statuses.filter((s) => s.kind === 'frozen').map((s) => s.square)
+  );
+
+  let bestFree: { cast: AiSkillCast; score: number } | null = null;
+  let bestTurn: { cast: AiSkillCast; score: number } | null = null;
+
+  const consider = (cast: AiSkillCast, score: number) => {
+    if (cast.actionType === 'free') {
+      if (!bestFree || score > bestFree.score) {
+        bestFree = { cast, score };
+      }
+    } else {
+      if (!bestTurn || score > bestTurn.score) {
+        bestTurn = { cast, score };
+      }
+    }
+  };
+
+  for (const piece of state.pieces) {
+    if (piece.color !== turn) continue;
+    const def = getSkillForPiece(piece.type);
+    const skillId = def.id;
+    if (!sim.canCastSkill(skillId, piece.square)) continue;
+
+    const targets = sim.getSkillTargets(skillId, piece.square);
+    if (targets.length === 0) continue;
+
+    switch (skillId) {
+      case 'iron-phalanx': {
+        // Shield a friendly pawn that is threatened by an enemy piece or advancing strongly.
+        const isAttacked = chess.isAttacked(piece.square as Square, enemy);
+        const rankNum = Number(piece.square[1]);
+        const advance = turn === 'w' ? rankNum - 2 : 7 - rankNum;
+        const score = (isAttacked ? 105 : 25) + advance * 14;
+        if (score >= 95) {
+          consider(
+            { skillId, sourceSquare: piece.square, targetSquare: piece.square, actionType: def.actionType },
+            score
+          );
+        }
+        break;
+      }
+
+      case 'sovereign-aegis': {
+        // Project Aegis when enemy has active sliding pieces and we have comfortable energy.
+        const enemySliders = state.pieces.filter(
+          (p) => p.color === enemy && (p.type === 'q' || p.type === 'r' || p.type === 'b')
+        ).length;
+        const energy = skillState[turn].energy;
+        const score = enemySliders >= 2 && energy >= 5 ? 95 + enemySliders * 12 : 40;
+        if (score >= 100) {
+          consider(
+            { skillId, sourceSquare: piece.square, targetSquare: piece.square, actionType: def.actionType },
+            score
+          );
+        }
+        break;
+      }
+
+      case 'royal-nova': {
+        // Strong when stripping enemy shields or disarming nearby enemy pawns.
+        const src = squareToCoords(piece.square);
+        let score = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let df = -1; df <= 1; df++) {
+            if (df === 0 && dr === 0) continue;
+            const nf = src.file + df;
+            const nr = src.rank + dr;
+            if (nf < 0 || nf >= 8 || nr < 0 || nr >= 8) continue;
+            const adj = grid[nr][nf];
+            if (!adj || adj.color !== enemy) continue;
+            const adjSq = `${'abcdefgh'[nf]}${8 - nr}`;
+            if (shieldedSquares.has(adjSq)) score += 135;
+            if (adj.type === 'p') score += 65;
+          }
+        }
+        if (score >= 110) {
+          consider(
+            { skillId, sourceSquare: piece.square, targetSquare: piece.square, actionType: def.actionType },
+            score
+          );
+        }
+        break;
+      }
+
+      case 'phase-beam': {
+        for (const target of targets) {
+          const tCoords = squareToCoords(target);
+          const victim = grid[tCoords.rank]?.[tCoords.file];
+          if (!victim || victim.color !== enemy) continue;
+          const victimVal = PIECE_VALUE[victim.type] ?? 0;
+          // Check whether this target is unblocked (radiant freeze beam) vs phased capture
+          const src = squareToCoords(piece.square);
+          const stepF = Math.sign(tCoords.file - src.file);
+          const stepR = Math.sign(tCoords.rank - src.rank);
+          let hasFriendlyBetween = false;
+          let f = src.file + stepF;
+          let r = src.rank + stepR;
+          while (f !== tCoords.file || r !== tCoords.rank) {
+            if (grid[r][f]?.color === turn) {
+              hasFriendlyBetween = true;
+              break;
+            }
+            f += stepF;
+            r += stepR;
+          }
+          if (hasFriendlyBetween) {
+            // Phase capture through friendly blocker!
+            const landingAttacked = chess.isAttacked(target as Square, enemy);
+            const net = victimVal - (landingAttacked ? PIECE_VALUE.b * 0.85 : 0);
+            consider(
+              { skillId, sourceSquare: piece.square, targetSquare: target, actionType: def.actionType },
+              net
+            );
+          } else if (!frozenSquares.has(target) && victimVal >= 320) {
+            // Radiant Freeze Beam on a major/minor enemy piece (especially attacking Queen/Rook)
+            const freezeScore = Math.round(victimVal * 0.42);
+            consider(
+              { skillId, sourceSquare: piece.square, targetSquare: target, actionType: def.actionType },
+              freezeScore
+            );
+          }
+        }
+        break;
+      }
+
+      case 'phantom-blink': {
+        for (const target of targets) {
+          const tCoords = squareToCoords(target);
+          let bestAdjVal = 0;
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let df = -1; df <= 1; df++) {
+              if (df === 0 && dr === 0) continue;
+              const nf = tCoords.file + df;
+              const nr = tCoords.rank + dr;
+              if (nf < 0 || nf >= 8 || nr < 0 || nr >= 8) continue;
+              const adj = grid[nr][nf];
+              if (adj && adj.color === enemy && adj.type !== 'k') {
+                const adjSq = `${'abcdefgh'[nf]}${8 - nr}`;
+                if (!frozenSquares.has(adjSq)) {
+                  bestAdjVal = Math.max(bestAdjVal, PIECE_VALUE[adj.type] ?? 0);
+                }
+              }
+            }
+          }
+          const landingAttacked = chess.isAttacked(target as Square, enemy);
+          const score = Math.round(bestAdjVal * 0.45) - (landingAttacked ? 210 : 0);
+          if (score >= 150) {
+            consider(
+              { skillId, sourceSquare: piece.square, targetSquare: target, actionType: def.actionType },
+              score
+            );
+          }
+        }
+        break;
+      }
+
+      case 'siege-swap': {
+        const rookAttacked = chess.isAttacked(piece.square as Square, enemy);
+        for (const target of targets) {
+          const tCoords = squareToCoords(target);
+          const ally = grid[tCoords.rank]?.[tCoords.file];
+          if (!ally || ally.color !== turn) continue;
+          const allyAttacked = chess.isAttacked(target as Square, enemy);
+          // Rescue an attacked Rook or attacked Queen/Bishop by swapping with a safe partner
+          if (rookAttacked && !allyAttacked) {
+            const gain = PIECE_VALUE.r - PIECE_VALUE[ally.type] * 0.6;
+            consider(
+              { skillId, sourceSquare: piece.square, targetSquare: target, actionType: def.actionType },
+              Math.round(gain)
+            );
+          } else if (allyAttacked && !rookAttacked && PIECE_VALUE[ally.type] >= 330) {
+            const gain = PIECE_VALUE[ally.type] - PIECE_VALUE.r * 0.45;
+            consider(
+              { skillId, sourceSquare: piece.square, targetSquare: target, actionType: def.actionType },
+              Math.round(gain)
+            );
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  return { freeSkill: bestFree, turnSkill: bestTurn };
+}
+
 export function searchBestMove(fen: string, config: SearchConfig): SearchResult {
   const chess = new Chess(fen);
-  const legalMoves = chess.moves({ verbose: true });
+  const rawLegalMoves = chess.moves({ verbose: true });
+  const legalMoves = filterGambitLegalMoves(rawLegalMoves, config.skillState);
+  const canUseSkills =
+    Boolean(config.allowSkills) &&
+    config.skillState?.variant === 'gambit';
+
+  const skillEval = canUseSkills && config.skillState
+    ? evaluateGambitSkills(fen, config.skillState)
+    : { freeSkill: null, turnSkill: null };
 
   if (legalMoves.length === 0) {
+    if (skillEval.turnSkill) {
+      return {
+        bestMove: null,
+        skillCast: skillEval.turnSkill.cast,
+        score: skillEval.turnSkill.score,
+        depthReached: 1,
+        nodesSearched: 1,
+        aborted: false,
+      };
+    }
     return {
       bestMove: null,
       score: chess.inCheck() ? -MATE_SCORE : 0,
@@ -293,6 +557,7 @@ export function searchBestMove(fen: string, config: SearchConfig): SearchResult 
         to: only.to,
         promotion: only.promotion as PromotionPiece | undefined,
       },
+      skillCast: skillEval.freeSkill?.cast,
       score: 0,
       depthReached: 1,
       nodesSearched: 1,
@@ -310,10 +575,17 @@ export function searchBestMove(fen: string, config: SearchConfig): SearchResult 
     };
   }
 
-  // Opening book lookup for instant, varied classical openings
+  // Opening book lookup for instant, varied classical openings (skip when statuses or tactical skills are active)
   const key0 = positionKey(chess);
   const bookMoves = OPENING_BOOK[key0];
-  if (bookMoves && config.randomnessCp >= 0) {
+  const hasActiveStatuses = Boolean(config.skillState && config.skillState.statuses.length > 0);
+  if (
+    bookMoves &&
+    config.randomnessCp >= 0 &&
+    !hasActiveStatuses &&
+    !skillEval.freeSkill &&
+    !skillEval.turnSkill
+  ) {
     const pick = bookMoves[Math.floor(Math.random() * bookMoves.length)];
     const validBook = legalMoves.find((m) => m.from === pick.from && m.to === pick.to);
     if (validBook) {
@@ -507,12 +779,32 @@ export function searchBestMove(fen: string, config: SearchConfig): SearchResult 
     }
   }
 
+  // Prefer a high-value Turn-Action skill when no forced checkmate is available and the tactical gain beats normal play.
+  const baseEval = evaluatePosition(chess);
+  const moveGain = overallScore - baseEval;
+  if (
+    skillEval.turnSkill &&
+    overallScore < MATE_SCORE - 100 &&
+    skillEval.turnSkill.score >= 165 &&
+    skillEval.turnSkill.score > moveGain + 60
+  ) {
+    return {
+      bestMove: null,
+      skillCast: skillEval.turnSkill.cast,
+      score: baseEval + skillEval.turnSkill.score,
+      depthReached,
+      nodesSearched: nodes,
+      aborted,
+    };
+  }
+
   return {
     bestMove: {
       from: overallBest.from,
       to: overallBest.to,
       promotion: overallBest.promotion as PromotionPiece | undefined,
     },
+    skillCast: skillEval.freeSkill?.cast,
     score: overallScore,
     depthReached,
     nodesSearched: nodes,

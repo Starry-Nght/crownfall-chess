@@ -6,6 +6,9 @@ import {
   type PieceColor,
   type PlayerColorChoice,
   type PromotionPiece,
+  type RuleVariant,
+  type SkillCastRecord,
+  type SkillId,
   type TimeControl,
 } from '../src/types.ts';
 import type {
@@ -35,6 +38,7 @@ interface InternalSeat {
 interface InternalRoom {
   roomCode: string;
   status: RoomStatus;
+  variant: RuleVariant;
   timeControl: TimeControl;
   host: InternalSeat;
   guest: InternalSeat | null;
@@ -137,6 +141,7 @@ export class RoomManager {
     return {
       roomCode: room.roomCode,
       status: room.status,
+      variant: room.variant,
       timeControl: room.timeControl,
       host: toSeatSnapshot(room.host),
       guest: room.guest ? toSeatSnapshot(room.guest) : null,
@@ -152,6 +157,7 @@ export class RoomManager {
       lastMove: state.lastMove,
       material: state.material,
       stats: state.stats,
+      skills: state.skills,
       clocks: {
         whiteTimeMs: liveClocks.whiteTimeMs,
         blackTimeMs: liveClocks.blackTimeMs,
@@ -178,11 +184,13 @@ export class RoomManager {
     displayName: string;
     timeControlId: string;
     hostColorChoice: PlayerColorChoice;
+    variant?: RuleVariant;
     now?: number;
   }): { room: RoomSnapshot; identity: RoomIdentity } {
     const now = params.now ?? Date.now();
     const roomCode = generateRoomCode(new Set(this.rooms.keys()));
     const timeControl = resolveTimeControl(params.timeControlId);
+    const variant: RuleVariant = params.variant === 'gambit' ? 'gambit' : 'classic';
     const hostColor: PieceColor =
       params.hostColorChoice === 'random'
         ? Math.random() < 0.5
@@ -204,10 +212,11 @@ export class RoomManager {
     const room: InternalRoom = {
       roomCode,
       status: 'lobby',
+      variant,
       timeControl,
       host,
       guest: null,
-      engine: new ChessGameEngine(STANDARD_START_FEN),
+      engine: new ChessGameEngine(STANDARD_START_FEN, variant),
       whiteTimeMs: initialMs,
       blackTimeMs: initialMs,
       turnStartedAt: null,
@@ -358,6 +367,27 @@ export class RoomManager {
     return { ok: true, room: this.buildSnapshot(room, now) };
   }
 
+  setVariant(
+    roomCode: string,
+    playerToken: string,
+    variant: RuleVariant,
+    now = Date.now()
+  ): RoomActionResult {
+    const room = this.rooms.get(normalizeRoomCode(roomCode));
+    if (!room) return { ok: false, code: 'ROOM_NOT_FOUND', message: 'Room not found.' };
+    if (room.status !== 'lobby') {
+      return { ok: false, code: 'INVALID_ACTION', message: 'Cannot change mode mid-match.' };
+    }
+    if (room.host.token !== playerToken) {
+      return { ok: false, code: 'INVALID_ACTION', message: 'Only the host can change game mode.' };
+    }
+
+    room.variant = variant === 'gambit' ? 'gambit' : 'classic';
+    room.engine.reset(STANDARD_START_FEN, room.variant);
+    room.lastActivityAt = now;
+    return { ok: true, room: this.buildSnapshot(room, now) };
+  }
+
   startMatch(roomCode: string, playerToken: string, now = Date.now()): RoomActionResult {
     const room = this.rooms.get(normalizeRoomCode(roomCode));
     if (!room) return { ok: false, code: 'ROOM_NOT_FOUND', message: 'Room not found.' };
@@ -383,7 +413,7 @@ export class RoomManager {
     }
 
     room.status = 'playing';
-    room.engine.reset(STANDARD_START_FEN);
+    room.engine.reset(STANDARD_START_FEN, room.variant);
     const initialMs = room.timeControl.initialSeconds * 1000;
     room.whiteTimeMs = initialMs;
     room.blackTimeMs = initialMs;
@@ -502,6 +532,106 @@ export class RoomManager {
     };
   }
 
+  castSkill(
+    roomCode: string,
+    playerToken: string,
+    params: {
+      skillId: SkillId;
+      sourceSquare: string;
+      targetSquare: string;
+      expectedPly: number;
+      now?: number;
+    }
+  ): RoomActionResult<{ room: RoomSnapshot; cast: SkillCastRecord }> {
+    const now = params.now ?? Date.now();
+    const room = this.rooms.get(normalizeRoomCode(roomCode));
+    if (!room) return { ok: false, code: 'ROOM_NOT_FOUND', message: 'Room not found.' };
+    if (room.status !== 'playing') {
+      return { ok: false, code: 'INVALID_ACTION', message: 'Match is not active.' };
+    }
+    if (room.variant !== 'gambit') {
+      return {
+        ok: false,
+        code: 'INVALID_ACTION',
+        message: 'Skills are only enabled in Skill Chess (Gambit) rooms.',
+      };
+    }
+
+    const seat = this.findSeat(room, playerToken);
+    if (!seat) return { ok: false, code: 'INVALID_ACTION', message: 'Unauthorized player.' };
+
+    const stateBefore = room.engine.getState();
+    if (stateBefore.history.length !== params.expectedPly) {
+      return {
+        ok: false,
+        code: 'INVALID_ACTION',
+        message: 'Stale skill request ignored.',
+      };
+    }
+    if (stateBefore.turn !== seat.color) {
+      return {
+        ok: false,
+        code: 'NOT_YOUR_TURN',
+        message: 'Wait for your opponent to finish their turn.',
+      };
+    }
+
+    const isUnlimited = room.timeControl.initialSeconds === 0;
+    if (!isUnlimited && room.turnStartedAt !== null) {
+      const live = this.getLiveClocks(room, now);
+      const remaining = seat.color === 'w' ? live.whiteTimeMs : live.blackTimeMs;
+      if (remaining === 0) {
+        this.commitLiveClocks(room, now);
+        room.engine.flagTimeout(seat.color);
+        room.status = 'finished';
+        room.turnStartedAt = null;
+        return {
+          ok: false,
+          code: 'INVALID_ACTION',
+          message: 'Clock expired before skill arrived.',
+        };
+      }
+    }
+
+    const cast = room.engine.castSkill(
+      params.skillId,
+      params.sourceSquare,
+      params.targetSquare
+    );
+    if (!cast) {
+      return {
+        ok: false,
+        code: 'ILLEGAL_MOVE',
+        message: 'Cannot cast skill: check Crown Energy, cooldown, target, and King safety.',
+      };
+    }
+
+    // Turn-action skills pass the turn, so commit elapsed time + increment + reset turn clock
+    if (cast.actionType === 'turn') {
+      if (!isUnlimited && room.turnStartedAt !== null) {
+        this.commitLiveClocks(room, now);
+        const incMs = room.timeControl.incrementSeconds * 1000;
+        if (seat.color === 'w') room.whiteTimeMs += incMs;
+        else room.blackTimeMs += incMs;
+      }
+      room.drawOfferFrom = null;
+      const stateAfter = room.engine.getState();
+      if (stateAfter.isGameOver) {
+        room.status = 'finished';
+        room.turnStartedAt = null;
+      } else if (!isUnlimited) {
+        room.turnStartedAt = now;
+      }
+    }
+
+    room.lastActivityAt = now;
+    return {
+      ok: true,
+      room: this.buildSnapshot(room, now),
+      cast,
+    };
+  }
+
   offerDraw(roomCode: string, playerToken: string, now = Date.now()): RoomActionResult {
     const room = this.rooms.get(normalizeRoomCode(roomCode));
     if (!room) return { ok: false, code: 'ROOM_NOT_FOUND', message: 'Room not found.' };
@@ -588,7 +718,7 @@ export class RoomManager {
     if (room.rematchVotes.host && room.rematchVotes.guest) {
       room.host.color = oppositeColor(room.host.color);
       room.guest.color = oppositeColor(room.host.color);
-      room.engine.reset(STANDARD_START_FEN);
+      room.engine.reset(STANDARD_START_FEN, room.variant);
       const initialMs = room.timeControl.initialSeconds * 1000;
       room.whiteTimeMs = initialMs;
       room.blackTimeMs = initialMs;

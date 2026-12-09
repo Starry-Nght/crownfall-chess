@@ -5,6 +5,7 @@ import {
   STANDARD_START_FEN,
   extractPiecesFromChess,
 } from './engine/chessEngine';
+import { SKILL_CATALOG } from './engine/skills';
 import { ProceduralSoundEngine } from './audio/soundEngine';
 import type { ChessSceneRenderer } from './renderer/chessScene';
 import type { ChessAiClient } from './workers/aiClient';
@@ -19,6 +20,7 @@ import type { RoomIdentity, RoomSnapshot } from './net/roomProtocol';
 import { MainMenu } from './ui/MainMenu';
 import { RoomLobby } from './ui/RoomLobby';
 import { GameHUD } from './ui/GameHUD';
+import type { ActiveSkillTargeting } from './ui/SkillDock';
 import { SettingsModal } from './ui/SettingsModal';
 import { PromotionModal } from './ui/PromotionModal';
 import { FenEditorModal } from './ui/FenEditorModal';
@@ -32,6 +34,9 @@ import {
   type PieceColor,
   type PlayerColorChoice,
   type PromotionPiece,
+  type RuleVariant,
+  type SkillCastRecord,
+  type SkillId,
   type ThemeId,
   type UserSettings,
 } from './types';
@@ -122,14 +127,19 @@ function roomSnapshotToGameState(room: RoomSnapshot): ChessGameState {
     lastMove: room.lastMove,
     material: room.material,
     stats: room.stats,
+    skills: room.skills,
   };
 }
 
 function syncEngineToRoom(engine: ChessGameEngine, room: RoomSnapshot): void {
-  engine.reset(room.initialFen);
-  for (const h of room.history) {
-    engine.makeMove({ from: h.from, to: h.to, promotion: h.promotion });
-  }
+  engine.hydrateFromSnapshot(
+    room.fen,
+    room.initialFen,
+    room.history,
+    room.skills,
+    room.outcome,
+    room.endReason
+  );
 }
 
 export function App() {
@@ -145,6 +155,7 @@ export function App() {
   const [settings, setSettings] = useState<UserSettings>(loadInitialSettings);
   const [matchConfig, setMatchConfig] = useState<MatchConfig>({
     mode: 'ai',
+    variant: 'classic',
     difficulty: 'club',
     playerColor: 'w',
     timeControl: TIME_CONTROLS[2],
@@ -154,6 +165,8 @@ export function App() {
   const [gameState, setGameState] = useState<ChessGameState>(() => engineRef.current.getState());
   const [orientation, setOrientation] = useState<PieceColor>('w');
   const [inspectPly, setInspectPly] = useState<number | null>(null);
+  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [skillTargeting, setSkillTargeting] = useState<ActiveSkillTargeting | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: string;
     to: string;
@@ -195,12 +208,19 @@ export function App() {
   const aiThinkingRef = useRef(aiThinking);
   const roomSnapshotRef = useRef(roomSnapshot);
   const roomIdentityRef = useRef(roomIdentity);
+  const skillTargetingRef = useRef(skillTargeting);
   screenRef.current = screen;
   matchConfigRef.current = matchConfig;
   inspectPlyRef.current = inspectPly;
   aiThinkingRef.current = aiThinking;
   roomSnapshotRef.current = roomSnapshot;
   roomIdentityRef.current = roomIdentity;
+  skillTargetingRef.current = skillTargeting;
+
+  const clearSkillTargeting = useCallback(() => {
+    setSkillTargeting(null);
+    sceneRef.current?.setSkillTargeting([]);
+  }, []);
 
   const getAiClient = useCallback(async (): Promise<ChessAiClient> => {
     if (!aiClientRef.current) {
@@ -263,6 +283,11 @@ export function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && skillTargetingRef.current) {
+        e.preventDefault();
+        clearSkillTargeting();
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -287,7 +312,7 @@ export function App() {
       window.removeEventListener('orientationchange', onViewportResize);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [toggleFullscreen]);
+  }, [toggleFullscreen, clearSkillTargeting]);
 
   // Apply theme, quality & audio volume settings
   useEffect(() => {
@@ -316,6 +341,9 @@ export function App() {
       return;
     }
     switch (move.kind) {
+      case 'shield-bounce':
+        sound.playSpellShieldBreak();
+        break;
       case 'castle-kingside':
       case 'castle-queenside':
         sound.playCastle();
@@ -339,9 +367,36 @@ export function App() {
     }
   }, []);
 
+  const playSoundForSkill = useCallback((skillId: SkillId) => {
+    const sound = soundRef.current;
+    switch (skillId) {
+      case 'iron-phalanx':
+      case 'sovereign-aegis':
+        sound.playSpellBarrier();
+        break;
+      case 'phantom-blink':
+        sound.playSpellLightning();
+        break;
+      case 'phase-beam':
+        sound.playSpellBeam();
+        break;
+      case 'siege-swap':
+        sound.playSpellSwap();
+        break;
+      case 'royal-nova':
+        sound.playSpellNova();
+        break;
+    }
+  }, []);
+
   // Apply an authoritative online room snapshot into local engine + React UI + 3D board
   const applyOnlineRoomState = useCallback(
-    (room: RoomSnapshot, identityOverride?: RoomIdentity, animatedMove?: ChessMoveRecord) => {
+    (
+      room: RoomSnapshot,
+      identityOverride?: RoomIdentity,
+      animatedMove?: ChessMoveRecord,
+      animatedSkill?: SkillCastRecord
+    ) => {
       const prevRoom = roomSnapshotRef.current;
       const activeIdentity = identityOverride ?? roomIdentityRef.current;
 
@@ -358,6 +413,7 @@ export function App() {
       setRoomQueryParam(room.roomCode);
       setMatchConfig({
         mode: 'online',
+        variant: room.variant,
         difficulty: 'club',
         playerColor:
           (activeIdentity
@@ -372,6 +428,8 @@ export function App() {
         setScreen('lobby');
         setInspectPly(null);
         setPendingPromotion(null);
+        setSelectedSquare(null);
+        clearSkillTargeting();
         setGameOverDismissed(false);
         return;
       }
@@ -391,6 +449,8 @@ export function App() {
         setScreen('playing');
         setInspectPly(null);
         setPendingPromotion(null);
+        setSelectedSquare(null);
+        clearSkillTargeting();
         setGameOverDismissed(false);
         setElapsedMatchSec(0);
 
@@ -404,19 +464,39 @@ export function App() {
           setOrientation(mySeat.color);
         }
         sceneRef.current?.syncBoard(nextState.pieces, nextState.lastMove, nextState.checkedKingSquare);
+        sceneRef.current?.syncSkillStatuses(nextState.skills.statuses);
         sceneRef.current?.setSelection(null, []);
         void tryLockLandscapeOrientation();
         setLiveAnnouncement(`Online match ${room.matchCount} started.`);
       } else if (animatedMove) {
         setInspectPly(null);
+        setSelectedSquare(null);
+        clearSkillTargeting();
         sceneRef.current?.animateMove(animatedMove, nextState.pieces, nextState.checkedKingSquare);
+        sceneRef.current?.syncSkillStatuses(nextState.skills.statuses);
         playSoundForMove(animatedMove, nextState);
         const sideWord = animatedMove.color === 'w' ? 'White' : 'Black';
         setLiveAnnouncement(`${sideWord} played ${animatedMove.san}.`);
-      } else if (room.status === 'finished' && prevRoom?.status !== 'finished') {
-        setGameOverDismissed(false);
-        if (room.endReason === 'draw-agreement' || room.endReason === 'resignation') {
-          soundRef.current.playDraw();
+      } else if (animatedSkill) {
+        setInspectPly(null);
+        setSelectedSquare(null);
+        clearSkillTargeting();
+        sceneRef.current?.animateSkillCast(
+          animatedSkill,
+          nextState.pieces,
+          nextState.skills.statuses,
+          nextState.checkedKingSquare
+        );
+        playSoundForSkill(animatedSkill.skillId);
+        const sideWord = animatedSkill.caster === 'w' ? 'White' : 'Black';
+        setLiveAnnouncement(`${sideWord} cast ${SKILL_CATALOG[animatedSkill.skillId].name}.`);
+      } else {
+        sceneRef.current?.syncSkillStatuses(nextState.skills.statuses);
+        if (room.status === 'finished' && prevRoom?.status !== 'finished') {
+          setGameOverDismissed(false);
+          if (room.endReason === 'draw-agreement' || room.endReason === 'resignation') {
+            soundRef.current.playDraw();
+          }
         }
       }
 
@@ -424,7 +504,7 @@ export function App() {
         setGameOverDismissed(false);
       }
     },
-    [playSoundForMove]
+    [playSoundForMove, playSoundForSkill, clearSkillTargeting]
   );
 
   // Lazy-init RoomClient helper
@@ -442,6 +522,9 @@ export function App() {
         onMoveApplied: (room, move) => {
           applyOnlineRoomState(room, undefined, move);
         },
+        onSkillCast: (room, cast) => {
+          applyOnlineRoomState(room, undefined, undefined, cast);
+        },
         onRoomError: (_code, message) => {
           setRoomError(message);
           setLiveAnnouncement(message);
@@ -452,15 +535,18 @@ export function App() {
           setRoomQueryParam(null);
           setScreen('menu');
           setRoomError(reason);
-          engineRef.current.reset(STANDARD_START_FEN);
+          setSelectedSquare(null);
+          clearSkillTargeting();
+          engineRef.current.reset(STANDARD_START_FEN, 'classic');
           const fresh = engineRef.current.getState();
           setGameState(fresh);
           sceneRef.current?.syncBoard(fresh.pieces, null, null);
+          sceneRef.current?.syncSkillStatuses([]);
         },
       });
     }
     return roomClientRef.current;
-  }, [applyOnlineRoomState]);
+  }, [applyOnlineRoomState, clearSkillTargeting]);
 
   // Auto-reconnect saved room session on page reload
   useEffect(() => {
@@ -482,6 +568,8 @@ export function App() {
       const nextState = engineRef.current.getState();
       setGameState(nextState);
       setInspectPly(null);
+      setSelectedSquare(null);
+      clearSkillTargeting();
 
       const inc = matchConfigRef.current.timeControl.incrementSeconds;
       if (inc > 0 && matchConfigRef.current.timeControl.initialSeconds > 0) {
@@ -490,6 +578,7 @@ export function App() {
       }
 
       sceneRef.current?.animateMove(record, nextState.pieces, nextState.checkedKingSquare);
+      sceneRef.current?.syncSkillStatuses(nextState.skills.statuses);
       playSoundForMove(record, nextState);
 
       if (
@@ -515,7 +604,100 @@ export function App() {
       }
       return record;
     },
-    [playSoundForMove]
+    [playSoundForMove, clearSkillTargeting]
+  );
+
+  const commitOfflineSkillCast = useCallback(
+    (skillId: SkillId, sourceSquare: string, targetSquare: string): SkillCastRecord | null => {
+      const cast = engineRef.current.castSkill(skillId, sourceSquare, targetSquare);
+      if (!cast) return null;
+
+      const nextState = engineRef.current.getState();
+      setGameState(nextState);
+      setInspectPly(null);
+      setSelectedSquare(null);
+      clearSkillTargeting();
+      sceneRef.current?.setSelection(null, []);
+
+      if (cast.actionType === 'turn') {
+        const inc = matchConfigRef.current.timeControl.incrementSeconds;
+        if (inc > 0 && matchConfigRef.current.timeControl.initialSeconds > 0) {
+          if (cast.caster === 'w') setWhiteTimeSec((t) => t + inc);
+          else setBlackTimeSec((t) => t + inc);
+        }
+      }
+
+      sceneRef.current?.animateSkillCast(
+        cast,
+        nextState.pieces,
+        nextState.skills.statuses,
+        nextState.checkedKingSquare
+      );
+      playSoundForSkill(cast.skillId);
+
+      if (
+        cast.actionType === 'turn' &&
+        matchConfigRef.current.mode === 'local' &&
+        matchConfigRef.current.autoFlipLocal &&
+        !nextState.isGameOver
+      ) {
+        setOrientation(nextState.turn);
+      }
+
+      const sideWord = cast.caster === 'w' ? 'White' : 'Black';
+      setLiveAnnouncement(`${sideWord} cast ${SKILL_CATALOG[cast.skillId].name}.`);
+      if (nextState.isGameOver) {
+        setGameOverDismissed(false);
+      }
+      return cast;
+    },
+    [playSoundForSkill, clearSkillTargeting]
+  );
+
+  const dispatchSkillCast = useCallback(
+    (skillId: SkillId, sourceSquare: string, targetSquare: string): boolean => {
+      if (matchConfigRef.current.mode === 'online') {
+        const room = roomSnapshotRef.current;
+        const id = roomIdentityRef.current;
+        if (!room || !id || room.status !== 'playing' || room.variant !== 'gambit') return false;
+        const myColor = id.seat === 'host' ? room.host.color : room.guest?.color;
+        if (myColor !== room.turn) return false;
+        if (!engineRef.current.canCastSkill(skillId, sourceSquare)) return false;
+        const targets = engineRef.current.getSkillTargets(skillId, sourceSquare);
+        if (!targets.includes(targetSquare)) return false;
+
+        clearSkillTargeting();
+        sceneRef.current?.setSelection(null, []);
+        roomClientRef.current?.castSkill(skillId, sourceSquare, targetSquare, room.history.length);
+        return true;
+      }
+
+      return commitOfflineSkillCast(skillId, sourceSquare, targetSquare) !== null;
+    },
+    [commitOfflineSkillCast, clearSkillTargeting]
+  );
+
+  const handleArmSkill = useCallback(
+    (skillId: SkillId, sourceSquare: string) => {
+      const targets = engineRef.current.getSkillTargets(skillId, sourceSquare);
+      if (targets.length === 0) return;
+      const accent = SKILL_CATALOG[skillId].accentColor;
+      setSelectedSquare(sourceSquare);
+      setSkillTargeting({ skillId, sourceSquare, targets });
+      sceneRef.current?.setSelection(null, []);
+      sceneRef.current?.setSkillTargeting(targets, accent);
+      soundRef.current.playSelect();
+    },
+    []
+  );
+
+  const handleSceneSkillTargetSelect = useCallback(
+    (targetSquare: string) => {
+      const active = skillTargetingRef.current;
+      if (!active) return;
+      dispatchSkillCast(active.skillId, active.sourceSquare, targetSquare);
+    },
+    [dispatchSkillCast]
   );
 
   const dispatchMove = useCallback(
@@ -558,9 +740,11 @@ export function App() {
 
     const piece = state.pieces.find((p) => p.square === square);
     if (piece && piece.color === state.turn) {
+      setSelectedSquare(square);
       const legal = engineRef.current.getLegalMovesForSquare(square);
       sceneRef.current?.setSelection(square, legal);
     } else {
+      setSelectedSquare(null);
       sceneRef.current?.setSelection(null, []);
     }
   }, []);
@@ -608,6 +792,8 @@ export function App() {
           const renderer = new ChessSceneRenderer(canvasHostRef.current, {
             onSquareSelect: handleSceneSquareSelect,
             onMoveAttempt: handleSceneMoveAttempt,
+            onSkillTargetSelect: handleSceneSkillTargetSelect,
+            onCancelSkillTarget: clearSkillTargeting,
             onPiecePicked: () => soundRef.current.playSelect(),
           });
           sceneRef.current = renderer;
@@ -721,14 +907,38 @@ export function App() {
     setAiThinking(true);
 
     const delayMs = settings.reduceMotion ? 120 : 280;
+    let followUpTimer: number | null = null;
     const timer = window.setTimeout(async () => {
       try {
         const client = await getAiClient();
-        const suggestion = await client.requestMove(gameState.fen, matchConfig.difficulty, false);
+        const suggestion = await client.requestMove(
+          gameState.fen,
+          matchConfig.difficulty,
+          false,
+          gameState.skills
+        );
         if (cancelled) return;
         setAiThinking(false);
         if (suggestion) {
-          commitOfflineMove(suggestion.from, suggestion.to, suggestion.promotion);
+          if (suggestion.skillCast) {
+            const cast = commitOfflineSkillCast(
+              suggestion.skillCast.skillId,
+              suggestion.skillCast.sourceSquare,
+              suggestion.skillCast.targetSquare
+            );
+            if (cast && cast.actionType === 'free' && suggestion.from && suggestion.to) {
+              const from = suggestion.from;
+              const to = suggestion.to;
+              const promotion = suggestion.promotion;
+              followUpTimer = window.setTimeout(() => {
+                if (!cancelled) {
+                  commitOfflineMove(from, to, promotion);
+                }
+              }, settings.reduceMotion ? 80 : 320);
+            }
+          } else if (suggestion.from && suggestion.to) {
+            commitOfflineMove(suggestion.from, suggestion.to, suggestion.promotion);
+          }
         }
       } catch {
         if (!cancelled) setAiThinking(false);
@@ -738,6 +948,7 @@ export function App() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      if (followUpTimer !== null) window.clearTimeout(followUpTimer);
       aiClientRef.current?.cancelCurrent();
       setAiThinking(false);
     };
@@ -749,10 +960,12 @@ export function App() {
     gameState.fen,
     gameState.turn,
     gameState.isGameOver,
+    gameState.skills,
     inspectPly,
     settings.reduceMotion,
     getAiClient,
     commitOfflineMove,
+    commitOfflineSkillCast,
   ]);
 
   // Synchronized Online Clocks + 30s Opponent Disconnect Grace Countdown
@@ -889,13 +1102,15 @@ export function App() {
     setHintLoading(false);
     setPendingPromotion(null);
     setInspectPly(null);
+    setSelectedSquare(null);
+    clearSkillTargeting();
     setGameOverDismissed(false);
     setRotateDismissed(false);
     setRoomSnapshot(null);
     setRoomIdentity(null);
 
     const startFen = config.initialFen ?? STANDARD_START_FEN;
-    engineRef.current.reset(startFen);
+    engineRef.current.reset(startFen, config.variant);
     const next = engineRef.current.getState();
 
     setMatchConfig(config);
@@ -907,10 +1122,11 @@ export function App() {
     setScreen('playing');
 
     sceneRef.current?.syncBoard(next.pieces, next.lastMove, next.checkedKingSquare);
+    sceneRef.current?.syncSkillStatuses(next.skills.statuses);
     sceneRef.current?.setSelection(null, []);
     void tryLockLandscapeOrientation();
     setLiveAnnouncement('Match started.');
-  }, []);
+  }, [clearSkillTargeting]);
 
   const handleStartFromFen = useCallback(
     (fen: string) => {
@@ -925,10 +1141,20 @@ export function App() {
   );
 
   const handleCreateOnlineRoom = useCallback(
-    (params: { displayName: string; timeControlId: string; hostColorChoice: PlayerColorChoice }) => {
+    (params: {
+      displayName: string;
+      timeControlId: string;
+      hostColorChoice: PlayerColorChoice;
+      variant: RuleVariant;
+    }) => {
       setRoomError(null);
       const client = ensureRoomClient();
-      client.createRoom(params.displayName, params.timeControlId, params.hostColorChoice);
+      client.createRoom(
+        params.displayName,
+        params.timeControlId,
+        params.hostColorChoice,
+        params.variant
+      );
     },
     [ensureRoomClient]
   );
@@ -962,11 +1188,14 @@ export function App() {
     setAiThinking(false);
     setPendingPromotion(null);
     setInspectPly(null);
+    setSelectedSquare(null);
+    clearSkillTargeting();
 
     const current = engineRef.current.getState();
     const steps =
       matchConfig.mode === 'ai' &&
       current.turn === matchConfig.playerColor &&
+      !current.skills[current.turn].skillCastThisTurn &&
       current.history.length >= 2
         ? 2
         : 1;
@@ -983,9 +1212,10 @@ export function App() {
       setOrientation(next.turn);
     }
     sceneRef.current?.syncBoard(next.pieces, next.lastMove, next.checkedKingSquare);
+    sceneRef.current?.syncSkillStatuses(next.skills.statuses);
     sceneRef.current?.setSelection(null, []);
-    setLiveAnnouncement('Move undone.');
-  }, [matchConfig]);
+    setLiveAnnouncement('Action undone.');
+  }, [matchConfig, clearSkillTargeting]);
 
   const handleHint = useCallback(async () => {
     if (matchConfig.mode === 'online') return;
@@ -993,15 +1223,15 @@ export function App() {
     setHintLoading(true);
     try {
       const client = await getAiClient();
-      const suggestion = await client.requestMove(gameState.fen, 'master', true);
-      if (suggestion) {
+      const suggestion = await client.requestMove(gameState.fen, 'master', true, gameState.skills);
+      if (suggestion && suggestion.from && suggestion.to) {
         sceneRef.current?.setHintArrow({ from: suggestion.from, to: suggestion.to });
         setLiveAnnouncement(`Hint suggests ${suggestion.from} to ${suggestion.to}.`);
       }
     } finally {
       setHintLoading(false);
     }
-  }, [matchConfig.mode, gameState.isGameOver, gameState.fen, aiThinking, hintLoading, inspectPly, getAiClient]);
+  }, [matchConfig.mode, gameState.isGameOver, gameState.fen, gameState.skills, aiThinking, hintLoading, inspectPly, getAiClient]);
 
   const handleKeyboardMoveSubmit = useCallback(
     (input: string): string | null => {
@@ -1013,7 +1243,8 @@ export function App() {
           return 'Wait for your opponent to move.';
         }
         // Validate on a scratch engine copy so local state stays authoritative to server
-        const probe = new ChessGameEngine(room.fen);
+        const probe = new ChessGameEngine(room.fen, room.variant);
+        probe.hydrateFromSnapshot(room.fen, room.initialFen, room.history, room.skills);
         const parsed = probe.tryMoveFromInput(input);
         if (parsed.error) return parsed.error;
         if (parsed.needsPromotion) {
@@ -1057,6 +1288,7 @@ export function App() {
         }
 
         sceneRef.current?.animateMove(result.move, nextState.pieces, nextState.checkedKingSquare);
+        sceneRef.current?.syncSkillStatuses(nextState.skills.statuses);
         playSoundForMove(result.move, nextState);
         if (matchConfig.mode === 'local' && matchConfig.autoFlipLocal && !nextState.isGameOver) {
           setOrientation(nextState.turn);
@@ -1112,13 +1344,16 @@ export function App() {
     setAiThinking(false);
     setInspectPly(null);
     setPendingPromotion(null);
+    setSelectedSquare(null);
+    clearSkillTargeting();
     setZenMode(false);
     setScreen('menu');
-    engineRef.current.reset(STANDARD_START_FEN);
+    engineRef.current.reset(STANDARD_START_FEN, 'classic');
     const fresh = engineRef.current.getState();
     setGameState(fresh);
     sceneRef.current?.syncBoard(fresh.pieces, null, null);
-  }, [matchConfig.mode]);
+    sceneRef.current?.syncSkillStatuses([]);
+  }, [matchConfig.mode, clearSkillTargeting]);
 
   const isOnlineRoom = matchConfig.mode === 'online' && roomSnapshot !== null;
   const onlineMyColor =
@@ -1275,6 +1510,7 @@ export function App() {
           errorMessage={roomError}
           onToggleReady={(ready) => roomClientRef.current?.setReady(ready)}
           onSwapColors={() => roomClientRef.current?.swapColors()}
+          onSetVariant={(v) => roomClientRef.current?.setVariant(v)}
           onStartMatch={() => roomClientRef.current?.startMatch()}
           onLeaveRoom={handleReturnToMenu}
         />
@@ -1302,6 +1538,7 @@ export function App() {
             connectionState={connectionState}
             opponentDisconnectCountdownSec={opponentDisconnectSec}
             drawOfferFrom={roomSnapshot?.drawOfferFrom ?? null}
+            canUndo={engineRef.current.canUndo()}
             onDismissRotatePrompt={() => setRotateDismissed(true)}
             onToggleFullscreen={() => void toggleFullscreen()}
             onToggleZen={() => setZenMode((z) => !z)}
@@ -1319,6 +1556,21 @@ export function App() {
             onResign={handleResign}
             onMainMenu={handleReturnToMenu}
             onKeyboardMoveSubmit={handleKeyboardMoveSubmit}
+            selectedSquare={selectedSquare}
+            skillTargeting={skillTargeting}
+            skillControlColor={
+              isOnlineRoom
+                ? (onlineMyColor ?? 'w')
+                : matchConfig.mode === 'ai'
+                  ? matchConfig.playerColor
+                  : gameState.turn
+            }
+            canCastPieceSkill={(skillId, src) => engineRef.current.canCastSkill(skillId, src)}
+            onArmSkill={handleArmSkill}
+            onCastSelfSkill={(skillId, src) => {
+              dispatchSkillCast(skillId, src, src);
+            }}
+            onCancelSkillTargeting={clearSkillTargeting}
           />
         </main>
       )}

@@ -4,11 +4,13 @@ import type {
   ChessGameState,
   PieceColor,
   PieceType,
+  SkillId,
 } from '../types';
 import type { ConnectionState } from '../net/roomClient';
 import {
   CameraIcon,
   CloseIcon,
+  EnergyBoltIcon,
   FlagIcon,
   FlipIcon,
   HintIcon,
@@ -24,6 +26,7 @@ import {
   UndoIcon,
   ZenIcon,
 } from './Icons';
+import { SkillDock, type ActiveSkillTargeting } from './SkillDock';
 
 interface GameHUDProps {
   state: ChessGameState;
@@ -47,6 +50,7 @@ interface GameHUDProps {
   connectionState: ConnectionState;
   opponentDisconnectCountdownSec: number | null;
   drawOfferFrom: PieceColor | null;
+  canUndo: boolean;
   onDismissRotatePrompt: () => void;
   onToggleFullscreen: () => void;
   onToggleZen: () => void;
@@ -62,6 +66,13 @@ interface GameHUDProps {
   onResign: () => void;
   onMainMenu: () => void;
   onKeyboardMoveSubmit: (input: string) => string | null;
+  selectedSquare: string | null;
+  skillTargeting: ActiveSkillTargeting | null;
+  skillControlColor: PieceColor;
+  canCastPieceSkill: (skillId: SkillId, sourceSquare: string) => boolean;
+  onArmSkill: (skillId: SkillId, sourceSquare: string) => void;
+  onCastSelfSkill: (skillId: SkillId, sourceSquare: string) => void;
+  onCancelSkillTargeting: () => void;
 }
 
 function formatClock(seconds: number): string {
@@ -93,6 +104,7 @@ export function GameHUD({
   connectionState,
   opponentDisconnectCountdownSec,
   drawOfferFrom,
+  canUndo,
   onDismissRotatePrompt,
   onToggleFullscreen,
   onToggleZen,
@@ -108,6 +120,13 @@ export function GameHUD({
   onResign,
   onMainMenu,
   onKeyboardMoveSubmit,
+  selectedSquare,
+  skillTargeting,
+  skillControlColor,
+  canCastPieceSkill,
+  onArmSkill,
+  onCastSelfSkill,
+  onCancelSkillTargeting,
 }: GameHUDProps) {
   const [moveText, setMoveText] = useState('');
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -202,6 +221,29 @@ export function GameHUD({
           </div>
           {advantage > 0 ? <span className="material-badge">+{advantage}</span> : null}
         </div>
+
+        {state.skills.variant === 'gambit' ? (
+          <div
+            className="energy-meter"
+            aria-label={`${label} Crown Energy ${state.skills[color].energy} of 10`}
+          >
+            <div className="energy-meter-head">
+              <span className="energy-meter-label">
+                <EnergyBoltIcon size={13} />
+                <span>Crown Energy</span>
+              </span>
+              <span className="energy-meter-value">{state.skills[color].energy} / 10</span>
+            </div>
+            <div className="energy-pips" aria-hidden="true">
+              {Array.from({ length: 10 }, (_, idx) => (
+                <span
+                  key={idx}
+                  className={`energy-pip ${idx < state.skills[color].energy ? 'energy-pip--filled' : ''}`}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
       </section>
     );
   };
@@ -341,6 +383,26 @@ export function GameHUD({
         ) : null}
 
         {renderPlayerCard(topColor)}
+
+        {state.skills.variant === 'gambit' ? (
+          <SkillDock
+            state={state}
+            activePlayerColor={skillControlColor}
+            canActNow={
+              !state.isGameOver &&
+              !aiThinking &&
+              inspectPly === null &&
+              isMyOnlineTurn &&
+              state.turn === skillControlColor
+            }
+            selectedSquare={selectedSquare}
+            targeting={skillTargeting}
+            canCastPieceSkill={canCastPieceSkill}
+            onArmSkill={onArmSkill}
+            onCastSelfSkill={onCastSelfSkill}
+            onCancelTargeting={onCancelSkillTargeting}
+          />
+        ) : null}
 
         {incomingDrawOffer ? (
           <div className="draw-offer-card" role="alert">
@@ -488,7 +550,7 @@ export function GameHUD({
                 type="button"
                 className="action-btn"
                 onClick={onUndo}
-                disabled={state.history.length === 0 || aiThinking}
+                disabled={!canUndo || aiThinking}
               >
                 <UndoIcon />
                 <span>Undo</span>

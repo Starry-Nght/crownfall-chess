@@ -6,6 +6,10 @@ import {
   type PieceColor,
   type PlayerColorChoice,
   type PromotionPiece,
+  type RuleVariant,
+  type SkillCastRecord,
+  type SkillGameState,
+  type SkillId,
   type TimeControl,
 } from '../types';
 import type {
@@ -29,6 +33,7 @@ interface HostSeat extends RoomSeatSnapshot {
 interface HostRoomModel {
   roomCode: string;
   status: RoomStatus;
+  variant: RuleVariant;
   timeControl: TimeControl;
   host: HostSeat;
   guest: HostSeat | null;
@@ -44,9 +49,12 @@ interface HostRoomModel {
 interface StoredHostRecovery {
   roomCode: string;
   status: RoomStatus;
+  variant: RuleVariant;
   timeControlId: string;
   host: HostSeat;
   guest: HostSeat | null;
+  fen: string;
+  skills: SkillGameState;
   history: ChessMoveRecord[];
   whiteTimeMs: number;
   blackTimeMs: number;
@@ -59,6 +67,13 @@ interface StoredHostRecovery {
 type GuestActionPayload =
   | { type: 'set_ready'; ready: boolean }
   | { type: 'make_move'; from: string; to: string; promotion?: PromotionPiece; expectedPly: number }
+  | {
+      type: 'cast_skill';
+      skillId: SkillId;
+      sourceSquare: string;
+      targetSquare: string;
+      expectedPly: number;
+    }
   | { type: 'offer_draw' }
   | { type: 'respond_draw'; accept: boolean }
   | { type: 'resign' }
@@ -106,13 +121,17 @@ function saveHostRecovery(model: HostRoomModel | null): void {
       window.sessionStorage.removeItem(HOST_RECOVERY_KEY);
       return;
     }
+    const engineState = model.engine.getState();
     const payload: StoredHostRecovery = {
       roomCode: model.roomCode,
       status: model.status,
+      variant: model.variant,
       timeControlId: model.timeControl.id,
       host: model.host,
       guest: model.guest,
-      history: model.engine.getState().history,
+      fen: engineState.fen,
+      skills: engineState.skills,
+      history: engineState.history,
       whiteTimeMs: model.whiteTimeMs,
       blackTimeMs: model.blackTimeMs,
       turnStartedAt: model.turnStartedAt,
@@ -133,13 +152,19 @@ function loadHostRecovery(roomCode: string, token: string): HostRoomModel | null
     const data = JSON.parse(raw) as StoredHostRecovery;
     if (data.roomCode !== roomCode || data.host.token !== token) return null;
     const tc = TIME_CONTROLS.find((t) => t.id === data.timeControlId) ?? TIME_CONTROLS[2];
-    const engine = new ChessGameEngine(STANDARD_START_FEN);
-    for (const h of data.history) {
-      engine.makeMove({ from: h.from, to: h.to, promotion: h.promotion });
+    const variant: RuleVariant = data.variant === 'gambit' ? 'gambit' : 'classic';
+    const engine = new ChessGameEngine(STANDARD_START_FEN, variant);
+    if (data.fen && data.skills) {
+      engine.hydrateFromSnapshot(data.fen, STANDARD_START_FEN, data.history ?? [], data.skills);
+    } else {
+      for (const h of data.history) {
+        engine.makeMove({ from: h.from, to: h.to, promotion: h.promotion });
+      }
     }
     return {
       roomCode: data.roomCode,
       status: data.status,
+      variant,
       timeControl: tc,
       host: { ...data.host, connected: true, disconnectedAt: null },
       guest: data.guest,
@@ -197,10 +222,16 @@ export class SupabaseRoomClient {
     return this.identity;
   }
 
-  createRoom(displayName: string, timeControlId: string, hostColorChoice: PlayerColorChoice): void {
+  createRoom(
+    displayName: string,
+    timeControlId: string,
+    hostColorChoice: PlayerColorChoice,
+    variant: RuleVariant = 'classic'
+  ): void {
     this.teardownChannel();
     const roomCode = generateRoomCode();
     const timeControl = TIME_CONTROLS.find((t) => t.id === timeControlId) ?? TIME_CONTROLS[2];
+    const resolvedVariant: RuleVariant = variant === 'gambit' ? 'gambit' : 'classic';
     const hostColor: PieceColor =
       hostColorChoice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : hostColorChoice;
     const hostToken = randomHex(24);
@@ -210,6 +241,7 @@ export class SupabaseRoomClient {
     this.hostModel = {
       roomCode,
       status: 'lobby',
+      variant: resolvedVariant,
       timeControl,
       host: {
         role: 'host',
@@ -221,7 +253,7 @@ export class SupabaseRoomClient {
         disconnectedAt: null,
       },
       guest: null,
-      engine: new ChessGameEngine(STANDARD_START_FEN),
+      engine: new ChessGameEngine(STANDARD_START_FEN, resolvedVariant),
       whiteTimeMs: initialMs,
       blackTimeMs: initialMs,
       turnStartedAt: null,
@@ -288,6 +320,13 @@ export class SupabaseRoomClient {
     this.emitHostState();
   }
 
+  setVariant(variant: RuleVariant): void {
+    if (!this.hostModel || this.hostModel.status !== 'lobby') return;
+    this.hostModel.variant = variant === 'gambit' ? 'gambit' : 'classic';
+    this.hostModel.engine.reset(STANDARD_START_FEN, this.hostModel.variant);
+    this.emitHostState();
+  }
+
   startMatch(): void {
     const m = this.hostModel;
     if (!m || m.status !== 'lobby') return;
@@ -295,7 +334,7 @@ export class SupabaseRoomClient {
 
     const now = Date.now();
     m.status = 'playing';
-    m.engine.reset(STANDARD_START_FEN);
+    m.engine.reset(STANDARD_START_FEN, m.variant);
     const initialMs = m.timeControl.initialSeconds * 1000;
     m.whiteTimeMs = initialMs;
     m.blackTimeMs = initialMs;
@@ -307,6 +346,15 @@ export class SupabaseRoomClient {
 
   makeMove(from: string, to: string, expectedPly: number, promotion?: PromotionPiece): void {
     this.dispatchAction({ type: 'make_move', from, to, promotion, expectedPly });
+  }
+
+  castSkill(
+    skillId: SkillId,
+    sourceSquare: string,
+    targetSquare: string,
+    expectedPly: number
+  ): void {
+    this.dispatchAction({ type: 'cast_skill', skillId, sourceSquare, targetSquare, expectedPly });
   }
 
   offerDraw(): void {
@@ -371,6 +419,7 @@ export class SupabaseRoomClient {
     return {
       roomCode: m.roomCode,
       status: m.status,
+      variant: m.variant,
       timeControl: m.timeControl,
       host: stripToken(m.host),
       guest: m.guest ? stripToken(m.guest) : null,
@@ -386,6 +435,7 @@ export class SupabaseRoomClient {
       lastMove: state.lastMove,
       material: state.material,
       stats: state.stats,
+      skills: state.skills,
       clocks: {
         whiteTimeMs,
         blackTimeMs,
@@ -408,7 +458,7 @@ export class SupabaseRoomClient {
     else m.blackTimeMs = Math.max(0, m.blackTimeMs - elapsed);
   }
 
-  private emitHostState(move?: ChessMoveRecord): void {
+  private emitHostState(move?: ChessMoveRecord, skillCast?: SkillCastRecord): void {
     const m = this.hostModel;
     if (!m) return;
     saveHostRecovery(m);
@@ -432,6 +482,13 @@ export class SupabaseRoomClient {
         payload: { room: snap, move },
       });
       this.events.onMoveApplied(snap, move);
+    } else if (skillCast) {
+      void this.channel?.send({
+        type: 'broadcast',
+        event: 'skill_cast',
+        payload: { room: snap, cast: skillCast },
+      });
+      this.events.onSkillCast(snap, skillCast);
     } else {
       void this.channel?.send({
         type: 'broadcast',
@@ -709,6 +766,53 @@ export class SupabaseRoomClient {
         this.emitHostState(move);
         break;
       }
+      case 'cast_skill': {
+        if (m.status !== 'playing' || m.variant !== 'gambit') return;
+        const stateBefore = m.engine.getState();
+        if (stateBefore.history.length !== action.expectedPly) return;
+        if (stateBefore.turn !== seat.color) return;
+
+        const isUnlimited = m.timeControl.initialSeconds === 0;
+        if (!isUnlimited && m.turnStartedAt !== null) {
+          const snapNow = this.buildHostSnapshot(now);
+          const remaining =
+            seat.color === 'w' ? snapNow.clocks.whiteTimeMs : snapNow.clocks.blackTimeMs;
+          if (remaining === 0) {
+            this.commitHostClocks(now);
+            m.engine.flagTimeout(seat.color);
+            m.status = 'finished';
+            m.turnStartedAt = null;
+            this.emitHostState();
+            return;
+          }
+        }
+
+        const cast = m.engine.castSkill(
+          action.skillId,
+          action.sourceSquare,
+          action.targetSquare
+        );
+        if (!cast) return;
+
+        if (cast.actionType === 'turn') {
+          if (!isUnlimited && m.turnStartedAt !== null) {
+            this.commitHostClocks(now);
+            const incMs = m.timeControl.incrementSeconds * 1000;
+            if (seat.color === 'w') m.whiteTimeMs += incMs;
+            else m.blackTimeMs += incMs;
+          }
+          m.drawOfferFrom = null;
+          const stateAfter = m.engine.getState();
+          if (stateAfter.isGameOver) {
+            m.status = 'finished';
+            m.turnStartedAt = null;
+          } else if (!isUnlimited) {
+            m.turnStartedAt = now;
+          }
+        }
+        this.emitHostState(undefined, cast);
+        break;
+      }
       case 'offer_draw': {
         if (m.status !== 'playing') return;
         m.drawOfferFrom = seat.color;
@@ -745,7 +849,7 @@ export class SupabaseRoomClient {
         if (m.rematchVotes.host && m.rematchVotes.guest) {
           m.host.color = oppositeColor(m.host.color);
           m.guest.color = oppositeColor(m.host.color);
-          m.engine.reset(STANDARD_START_FEN);
+          m.engine.reset(STANDARD_START_FEN, m.variant);
           const initialMs = m.timeControl.initialSeconds * 1000;
           m.whiteTimeMs = initialMs;
           m.blackTimeMs = initialMs;
@@ -861,6 +965,14 @@ export class SupabaseRoomClient {
         this.lastRoomSnapshot = room;
         this.serverOffsetMs = room.clocks.serverNow - Date.now();
         this.events.onMoveApplied(room, move);
+      })
+      .on('broadcast', { event: 'skill_cast' }, ({ payload }) => {
+        if (!this.identity || !payload?.room || !payload?.cast) return;
+        const room = payload.room as RoomSnapshot;
+        const cast = payload.cast as SkillCastRecord;
+        this.lastRoomSnapshot = room;
+        this.serverOffsetMs = room.clocks.serverNow - Date.now();
+        this.events.onSkillCast(room, cast);
       })
       .on('broadcast', { event: 'room_error' }, ({ payload }) => {
         if (!payload) return;

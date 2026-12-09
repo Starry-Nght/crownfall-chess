@@ -6,8 +6,55 @@ export type ThemeId = 'obsidian' | 'nordic' | 'walnut' | 'cyber';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type CameraMode = '3d' | 'topdown';
 export type GameMode = 'ai' | 'local' | 'online';
+export type RuleVariant = 'classic' | 'gambit';
 export type DifficultyId = 'casual' | 'club' | 'master' | 'grandmaster';
 export type PlayerColorChoice = 'w' | 'b' | 'random';
+
+export type SkillId =
+  | 'iron-phalanx'
+  | 'phantom-blink'
+  | 'phase-beam'
+  | 'siege-swap'
+  | 'royal-nova'
+  | 'sovereign-aegis';
+
+export type SkillActionType = 'free' | 'turn';
+export type PieceStatusKind = 'shielded' | 'frozen' | 'aegis' | 'disarmed';
+
+export interface PieceStatusEffect {
+  square: string;
+  kind: PieceStatusKind;
+  owner: PieceColor;
+  remainingPlies: number;
+}
+
+export interface SkillPlayerState {
+  energy: number;
+  maxEnergy: number;
+  cooldowns: Record<SkillId, number>;
+  skillCastThisTurn: boolean;
+}
+
+export interface SkillGameState {
+  variant: RuleVariant;
+  w: SkillPlayerState;
+  b: SkillPlayerState;
+  statuses: PieceStatusEffect[];
+}
+
+export interface SkillCastRecord {
+  ply: number;
+  skillId: SkillId;
+  caster: PieceColor;
+  sourceSquare: string;
+  targetSquare: string;
+  actionType: SkillActionType;
+  energyLeft: number;
+  affectedSquares: string[];
+  frozenSquare?: string;
+  notation: string;
+  fenAfter: string;
+}
 
 export interface TimeControl {
   id: string;
@@ -62,7 +109,9 @@ export type SpecialMoveKind =
   | 'castle-kingside'
   | 'castle-queenside'
   | 'en-passant'
-  | 'promotion';
+  | 'promotion'
+  | 'shield-bounce'
+  | 'skill';
 
 export interface ChessMoveRecord {
   ply: number;
@@ -121,10 +170,12 @@ export interface ChessGameState {
     checksWhite: number;
     checksBlack: number;
   };
+  skills: SkillGameState;
 }
 
 export interface MatchConfig {
   mode: GameMode;
+  variant: RuleVariant;
   difficulty: DifficultyId;
   playerColor: PieceColor;
   timeControl: TimeControl;

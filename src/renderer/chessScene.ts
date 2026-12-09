@@ -13,15 +13,20 @@ import type {
   CameraMode,
   ChessMoveRecord,
   PieceColor,
+  PieceStatusEffect,
   PieceType,
   QualityPreset,
+  SkillCastRecord,
   ThemeId,
 } from '../types';
+import { SKILL_CATALOG } from '../engine/skills';
 import type { LegalMoveOption } from '../engine/chessEngine';
 
 export interface ChessSceneCallbacks {
   onSquareSelect: (square: string) => void;
   onMoveAttempt: (from: string, to: string) => void;
+  onSkillTargetSelect?: (square: string) => void;
+  onCancelSkillTarget?: () => void;
   onPiecePicked?: () => void;
 }
 
@@ -39,6 +44,7 @@ interface ActivePieceAnim {
   elapsed: number;
   duration: number;
   peakHeight: number;
+  bounceBack?: boolean;
   onImpact?: () => void;
   impactFired: boolean;
 }
@@ -131,6 +137,22 @@ export class ChessSceneRenderer {
   private readonly highlightGeom: THREE.PlaneGeometry;
   private readonly selectedMat: THREE.MeshBasicMaterial;
   private readonly lastMoveMat: THREE.MeshBasicMaterial;
+
+  // Pooled Skill Targeting Runes & Status Auras (Shield/Aegis domes + Freeze/Disarm rings)
+  private readonly skillTargetRings: THREE.Mesh[] = [];
+  private readonly skillTargetMat: THREE.MeshBasicMaterial;
+  private skillTargetSquares: string[] = [];
+
+  private readonly shieldDomeGeom: THREE.IcosahedronGeometry;
+  private readonly shieldDomeMat: THREE.MeshBasicMaterial;
+  private readonly aegisDomeMat: THREE.MeshBasicMaterial;
+  private readonly shieldDomes: THREE.Mesh[] = [];
+
+  private readonly statusRingGeom: THREE.RingGeometry;
+  private readonly freezeRingMat: THREE.MeshBasicMaterial;
+  private readonly disarmRingMat: THREE.MeshBasicMaterial;
+  private readonly statusRings: THREE.Mesh[] = [];
+  private activeStatuses: PieceStatusEffect[] = [];
 
   // Hint 3D arrow (shaft + cone)
   private readonly hintGroup = new THREE.Group();
@@ -408,6 +430,70 @@ export class ChessSceneRenderer {
       ring.visible = false;
       this.captureRings.push(ring);
       this.overlayGroup.add(ring);
+    }
+
+    // Pre-allocate 20 Skill Targeting Rune Rings
+    this.skillTargetMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 20; i++) {
+      const rune = new THREE.Mesh(this.captureRingGeom, this.skillTargetMat);
+      rune.position.y = 0.03;
+      rune.visible = false;
+      this.skillTargetRings.push(rune);
+      this.overlayGroup.add(rune);
+    }
+
+    // Pre-allocate 8 Translucent Barrier Domes (Shield & Sovereign Aegis)
+    this.shieldDomeGeom = new THREE.IcosahedronGeometry(0.48, 1);
+    this.shieldDomeMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.3,
+      wireframe: true,
+      depthWrite: false,
+    });
+    this.aegisDomeMat = new THREE.MeshBasicMaterial({
+      color: 0xf2c974,
+      transparent: true,
+      opacity: 0.36,
+      wireframe: true,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 8; i++) {
+      const dome = new THREE.Mesh(this.shieldDomeGeom, this.shieldDomeMat);
+      dome.visible = false;
+      this.shieldDomes.push(dome);
+      this.overlayGroup.add(dome);
+    }
+
+    // Pre-allocate 8 Status Base Rings (Freeze crystalline ring / Disarm ring / Low-quality barrier fallback)
+    this.statusRingGeom = new THREE.RingGeometry(0.32, 0.49, 6);
+    this.statusRingGeom.rotateX(-Math.PI / 2);
+    this.freezeRingMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.disarmRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf472b6,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 8; i++) {
+      const sr = new THREE.Mesh(this.statusRingGeom, this.freezeRingMat);
+      sr.position.y = 0.026;
+      sr.visible = false;
+      this.statusRings.push(sr);
+      this.overlayGroup.add(sr);
     }
 
     // Hint 3D arrow
@@ -721,6 +807,7 @@ export class ChessSceneRenderer {
     }
 
     this.applyProceduralPbrTextures();
+    this.syncSkillStatuses(this.activeStatuses);
     this.renderer.shadowMap.needsUpdate = true;
     this.sceneDirty = true;
   }
@@ -832,6 +919,29 @@ export class ChessSceneRenderer {
     const endPos = squareToWorld(move.to);
     const moveDir = new THREE.Vector3().subVectors(endPos, startPos);
 
+    // Shield Bounce: attacker lunges halfway toward shielded piece, hits barrier, and springs back!
+    if (move.kind === 'shield-bounce') {
+      const bounceMid = new THREE.Vector3().lerpVectors(startPos, endPos, 0.58);
+      this.activeAnims.push({
+        mesh: movingVisual.mesh,
+        start: startPos,
+        end: bounceMid,
+        elapsed: 0,
+        duration: this.reduceMotion ? 0.06 : 0.34,
+        peakHeight: this.reduceMotion ? 0.06 : 0.45,
+        bounceBack: true,
+        onImpact: () => {
+          this.effects.triggerShieldBounce(endPos, moveDir);
+        },
+        impactFired: false,
+      });
+      this.updateLastMoveHighlight({ from: move.from, to: move.to });
+      this.updateCheckAura(checkedKingSquare);
+      this.renderer.shadowMap.needsUpdate = true;
+      this.sceneDirty = true;
+      return;
+    }
+
     let capturedVisual: PieceVisual | undefined;
     if (move.capturedSquare) {
       capturedVisual = this.piecesBySquare.get(move.capturedSquare);
@@ -931,6 +1041,153 @@ export class ChessSceneRenderer {
 
     this.updateLastMoveHighlight({ from: move.from, to: move.to });
     this.updateCheckAura(checkedKingSquare);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.sceneDirty = true;
+  }
+
+  setSkillTargeting(squares: string[], accentHex = 0x38bdf8): void {
+    this.skillTargetSquares = squares;
+    this.skillTargetMat.color.setHex(accentHex);
+    for (let i = 0; i < this.skillTargetRings.length; i++) {
+      const ring = this.skillTargetRings[i];
+      if (i < squares.length) {
+        const pos = squareToWorld(squares[i]);
+        ring.position.set(pos.x, 0.032, pos.z);
+        ring.visible = true;
+      } else {
+        ring.visible = false;
+      }
+    }
+    this.sceneDirty = true;
+  }
+
+  syncSkillStatuses(statuses: PieceStatusEffect[]): void {
+    this.activeStatuses = statuses;
+    let domeIdx = 0;
+    let ringIdx = 0;
+    const allowDomes = this.quality !== 'low';
+
+    for (const st of statuses) {
+      const pos = squareToWorld(st.square);
+      if (st.kind === 'shielded' || st.kind === 'aegis') {
+        if (allowDomes && domeIdx < this.shieldDomes.length) {
+          const dome = this.shieldDomes[domeIdx++];
+          dome.material = st.kind === 'aegis' ? this.aegisDomeMat : this.shieldDomeMat;
+          dome.position.set(pos.x, st.kind === 'aegis' ? 0.78 : 0.48, pos.z);
+          dome.scale.setScalar(st.kind === 'aegis' ? 1.35 : 0.92);
+          dome.visible = true;
+        }
+        if (ringIdx < this.statusRings.length) {
+          const sr = this.statusRings[ringIdx++];
+          sr.material = st.kind === 'aegis' ? this.aegisDomeMat : this.shieldDomeMat;
+          sr.position.set(pos.x, 0.026, pos.z);
+          sr.visible = true;
+        }
+      } else if (ringIdx < this.statusRings.length) {
+        const sr = this.statusRings[ringIdx++];
+        sr.material = st.kind === 'frozen' ? this.freezeRingMat : this.disarmRingMat;
+        sr.position.set(pos.x, 0.026, pos.z);
+        sr.visible = true;
+      }
+    }
+
+    for (let i = domeIdx; i < this.shieldDomes.length; i++) {
+      this.shieldDomes[i].visible = false;
+    }
+    for (let i = ringIdx; i < this.statusRings.length; i++) {
+      this.statusRings[i].visible = false;
+    }
+    this.sceneDirty = true;
+  }
+
+  animateSkillCast(
+    cast: SkillCastRecord,
+    nextPieces: BoardPiece[],
+    statuses: PieceStatusEffect[],
+    checkedKingSquare: string | null
+  ): void {
+    this.cancelDrag();
+    this.setSkillTargeting([]);
+    this.setSelection(null, []);
+
+    const def = SKILL_CATALOG[cast.skillId];
+    const sourcePos = squareToWorld(cast.sourceSquare);
+    const targetPos = squareToWorld(cast.targetSquare);
+    const frozenPos = cast.frozenSquare ? squareToWorld(cast.frozenSquare) : undefined;
+
+    this.effects.triggerSkillCastEffect({
+      skillId: cast.skillId,
+      sourcePos,
+      targetPos,
+      accentHex: def.accentColor,
+      frozenPos,
+    });
+
+    if (cast.skillId === 'siege-swap') {
+      const rookVis = this.piecesBySquare.get(cast.sourceSquare);
+      const allyVis = this.piecesBySquare.get(cast.targetSquare);
+      if (rookVis && allyVis) {
+        this.piecesBySquare.set(cast.targetSquare, rookVis);
+        this.piecesBySquare.set(cast.sourceSquare, allyVis);
+        rookVis.square = cast.targetSquare;
+        allyVis.square = cast.sourceSquare;
+        const dur = this.reduceMotion ? 0.05 : 0.3;
+        this.activeAnims.push(
+          {
+            mesh: rookVis.mesh,
+            start: sourcePos,
+            end: targetPos,
+            elapsed: 0,
+            duration: dur,
+            peakHeight: this.reduceMotion ? 0.08 : 0.65,
+            impactFired: false,
+          },
+          {
+            mesh: allyVis.mesh,
+            start: targetPos,
+            end: sourcePos,
+            elapsed: 0,
+            duration: dur,
+            peakHeight: this.reduceMotion ? 0.08 : 0.9,
+            impactFired: false,
+          }
+        );
+      } else {
+        this.syncBoard(nextPieces, { from: cast.sourceSquare, to: cast.targetSquare }, checkedKingSquare);
+      }
+    } else if (
+      cast.skillId === 'phantom-blink' ||
+      (cast.skillId === 'phase-beam' && !cast.frozenSquare)
+    ) {
+      const mover = this.piecesBySquare.get(cast.sourceSquare);
+      const captured = this.piecesBySquare.get(cast.targetSquare);
+      if (mover) {
+        if (captured) {
+          this.pieceGroup.remove(captured.mesh);
+          this.piecesBySquare.delete(cast.targetSquare);
+        }
+        this.piecesBySquare.delete(cast.sourceSquare);
+        mover.square = cast.targetSquare;
+        this.piecesBySquare.set(cast.targetSquare, mover);
+        this.activeAnims.push({
+          mesh: mover.mesh,
+          start: sourcePos,
+          end: targetPos,
+          elapsed: 0,
+          duration: this.reduceMotion ? 0.05 : 0.28,
+          peakHeight: this.reduceMotion ? 0.08 : 1.35,
+          impactFired: false,
+        });
+      } else {
+        this.syncBoard(nextPieces, { from: cast.sourceSquare, to: cast.targetSquare }, checkedKingSquare);
+      }
+    }
+
+    if (cast.actionType === 'turn') {
+      this.updateLastMoveHighlight({ from: cast.sourceSquare, to: cast.targetSquare });
+    }
+    this.updateCheckAura(checkedKingSquare);
+    this.syncSkillStatuses(statuses);
     this.renderer.shadowMap.needsUpdate = true;
     this.sceneDirty = true;
   }
@@ -1172,15 +1429,32 @@ export class ChessSceneRenderer {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button === 2 && this.cameraMode === '3d' && !this.idleOrbit) {
-      this.isOrbitDragging = true;
-      this.orbitDragLastX = e.clientX;
+    // Right-click cancels active skill targeting cleanly before falling back to camera orbit
+    if (e.button === 2) {
+      if (this.skillTargetSquares.length > 0) {
+        this.callbacks.onCancelSkillTarget?.();
+        return;
+      }
+      if (this.cameraMode === '3d' && !this.idleOrbit) {
+        this.isOrbitDragging = true;
+        this.orbitDragLastX = e.clientX;
+      }
       return;
     }
 
     if (e.button !== 0 || !this.interactionEnabled) return;
     const { square } = this.getBoardHitSquare(e.clientX, e.clientY);
     if (!square) return;
+
+    // If skill targeting is active, clicking a highlighted target square casts the skill
+    if (this.skillTargetSquares.length > 0) {
+      if (this.skillTargetSquares.includes(square)) {
+        this.callbacks.onSkillTargetSelect?.(square);
+      } else {
+        this.callbacks.onCancelSkillTarget?.();
+      }
+      return;
+    }
 
     if (this.selectedSquare && this.legalTargets.some((m) => m.to === square)) {
       this.callbacks.onMoveAttempt(this.selectedSquare, square);
@@ -1307,6 +1581,8 @@ export class ChessSceneRenderer {
       this.activeAnims.length > 0 || this.delayedRemoval !== null || this.isActivelyDragging;
     const hasVfx = this.effects.hasActiveEffects();
     const hasCheckPulse = this.checkAuraMesh.visible && !this.reduceMotion;
+    const hasSkillPulse =
+      (this.skillTargetSquares.length > 0 || this.activeStatuses.length > 0) && !this.reduceMotion;
 
     // Skip redundant WebGL render passes when the board is completely stationary (0% idle GPU cost)
     if (
@@ -1315,7 +1591,8 @@ export class ChessSceneRenderer {
       !isCameraMoving &&
       !hasPieceMotion &&
       !hasVfx &&
-      !hasCheckPulse
+      !hasCheckPulse &&
+      !hasSkillPulse
     ) {
       return;
     }
@@ -1327,19 +1604,34 @@ export class ChessSceneRenderer {
         const anim = this.activeAnims[i];
         anim.elapsed += dt;
         const t = Math.min(1, anim.elapsed / anim.duration);
-        const easePos = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-        const lift = Math.sin(t * Math.PI) * anim.peakHeight;
 
-        anim.mesh.position.lerpVectors(anim.start, anim.end, easePos);
-        anim.mesh.position.y = lift;
-
-        if (t >= 1) {
-          anim.mesh.position.copy(anim.end);
-          if (!anim.impactFired) {
+        if (anim.bounceBack) {
+          // Lunge to shield at t=0.5, trigger impact shatter, then spring cleanly back to start
+          const phase = t < 0.5 ? t * 2 : (1 - t) * 2;
+          const ease = phase * (2 - phase);
+          anim.mesh.position.lerpVectors(anim.start, anim.end, ease);
+          anim.mesh.position.y = Math.sin(t * Math.PI) * anim.peakHeight;
+          if (t >= 0.5 && !anim.impactFired) {
             anim.impactFired = true;
             anim.onImpact?.();
           }
-          this.activeAnims.splice(i, 1);
+          if (t >= 1) {
+            anim.mesh.position.copy(anim.start);
+            this.activeAnims.splice(i, 1);
+          }
+        } else {
+          const easePos = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+          const lift = Math.sin(t * Math.PI) * anim.peakHeight;
+          anim.mesh.position.lerpVectors(anim.start, anim.end, easePos);
+          anim.mesh.position.y = lift;
+          if (t >= 1) {
+            anim.mesh.position.copy(anim.end);
+            if (!anim.impactFired) {
+              anim.impactFired = true;
+              anim.onImpact?.();
+            }
+            this.activeAnims.splice(i, 1);
+          }
         }
       }
 
@@ -1362,6 +1654,20 @@ export class ChessSceneRenderer {
       const pulse = this.reduceMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedClock * 5.2);
       this.checkAuraMesh.scale.setScalar(0.95 + pulse * 0.16);
       this.checkAuraMat.opacity = 0.58 + pulse * 0.34;
+    }
+
+    if (this.skillTargetSquares.length > 0 && !this.reduceMotion) {
+      const p = 0.5 + 0.5 * Math.sin(this.elapsedClock * 6.0);
+      this.skillTargetMat.opacity = 0.55 + p * 0.4;
+      for (let i = 0; i < this.skillTargetSquares.length; i++) {
+        this.skillTargetRings[i].scale.setScalar(0.92 + p * 0.14);
+      }
+    }
+
+    if (this.activeStatuses.length > 0 && !this.reduceMotion) {
+      for (const dome of this.shieldDomes) {
+        if (dome.visible) dome.rotation.y += dt * 0.9;
+      }
     }
 
     if (isOrbiting) {
@@ -1423,6 +1729,13 @@ export class ChessSceneRenderer {
     this.legalDotMat.dispose();
     this.captureRingGeom.dispose();
     this.captureRingMat.dispose();
+    this.skillTargetMat.dispose();
+    this.shieldDomeGeom.dispose();
+    this.shieldDomeMat.dispose();
+    this.aegisDomeMat.dispose();
+    this.statusRingGeom.dispose();
+    this.freezeRingMat.dispose();
+    this.disarmRingMat.dispose();
     this.hintShaft.geometry.dispose();
     this.hintHead.geometry.dispose();
     this.hintMat.dispose();

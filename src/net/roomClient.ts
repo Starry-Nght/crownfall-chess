@@ -8,6 +8,7 @@ import {
   type ServerToClientMessage,
   type StoredRoomSession,
 } from './roomProtocol';
+import { SupabaseRoomClient } from './supabaseRoomClient';
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -59,6 +60,7 @@ export function saveStoredRoomSession(session: StoredRoomSession | null): void {
  * and server-clock offset estimation for latency-resilient synchronized timers.
  */
 export class RoomClient {
+  private readonly supabaseTransport: SupabaseRoomClient | null = null;
   private ws: WebSocket | null = null;
   private events: RoomClientEvents;
   private identity: RoomIdentity | null = null;
@@ -71,17 +73,33 @@ export class RoomClient {
 
   constructor(events: RoomClientEvents) {
     this.events = events;
+    const explicitWs = (import.meta.env?.VITE_ROOM_WS_URL as string | undefined)?.trim();
+    const sbUrl = (import.meta.env?.VITE_SUPABASE_URL as string | undefined)?.trim();
+    const sbKey = (
+      (import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
+      (import.meta.env?.VITE_SUPABASE_ANON_KEY as string | undefined)
+    )?.trim();
+
+    if (!explicitWs && sbUrl && sbKey) {
+      this.supabaseTransport = new SupabaseRoomClient(sbUrl, sbKey, events);
+    }
   }
 
   getServerNow(): number {
+    if (this.supabaseTransport) return this.supabaseTransport.getServerNow();
     return Date.now() + this.serverOffsetMs;
   }
 
   getIdentity(): RoomIdentity | null {
+    if (this.supabaseTransport) return this.supabaseTransport.getIdentity();
     return this.identity;
   }
 
   createRoom(displayName: string, timeControlId: string, hostColorChoice: PlayerColorChoice): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.createRoom(displayName, timeControlId, hostColorChoice);
+      return;
+    }
     this.openWithMessage({
       type: 'create_room',
       displayName,
@@ -91,6 +109,10 @@ export class RoomClient {
   }
 
   joinRoom(roomCode: string, displayName: string): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.joinRoom(roomCode, displayName);
+      return;
+    }
     this.openWithMessage({
       type: 'join_room',
       roomCode,
@@ -99,6 +121,10 @@ export class RoomClient {
   }
 
   reconnectRoom(roomCode: string, playerToken: string): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.reconnectRoom(roomCode, playerToken);
+      return;
+    }
     this.openWithMessage({
       type: 'reconnect_room',
       roomCode,
@@ -107,38 +133,74 @@ export class RoomClient {
   }
 
   setReady(ready: boolean): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.setReady(ready);
+      return;
+    }
     this.send({ type: 'set_ready', ready });
   }
 
   swapColors(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.swapColors();
+      return;
+    }
     this.send({ type: 'swap_colors' });
   }
 
   startMatch(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.startMatch();
+      return;
+    }
     this.send({ type: 'start_match' });
   }
 
   makeMove(from: string, to: string, expectedPly: number, promotion?: PromotionPiece): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.makeMove(from, to, expectedPly, promotion);
+      return;
+    }
     this.send({ type: 'make_move', from, to, promotion, expectedPly });
   }
 
   offerDraw(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.offerDraw();
+      return;
+    }
     this.send({ type: 'offer_draw' });
   }
 
   respondDraw(accept: boolean): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.respondDraw(accept);
+      return;
+    }
     this.send({ type: 'respond_draw', accept });
   }
 
   resign(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.resign();
+      return;
+    }
     this.send({ type: 'resign' });
   }
 
   requestRematch(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.requestRematch();
+      return;
+    }
     this.send({ type: 'request_rematch' });
   }
 
   leaveRoom(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.leaveRoom();
+      return;
+    }
     this.intentionallyClosed = true;
     saveStoredRoomSession(null);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -150,6 +212,10 @@ export class RoomClient {
   }
 
   dispose(): void {
+    if (this.supabaseTransport) {
+      this.supabaseTransport.dispose();
+      return;
+    }
     this.intentionallyClosed = true;
     this.cleanupSocket();
   }

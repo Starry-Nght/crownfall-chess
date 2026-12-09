@@ -49,4 +49,20 @@ describe('AI search with Crownfall Gambit skills & statuses', () => {
       expect(result.skillCast.targetSquare).toBe('h6');
     }
   });
+
+  it('still returns a valid bestMove when timeBudgetMs expires mid-iterative-deepening', () => {
+    const fen = 'rnbqkb1r/pp1ppppp/2p4n/8/2P1P3/3P4/PP3PPP/RNBQKBNR b KQkq - 0 3';
+    const skills = createInitialSkillState('gambit');
+    skills.b.energy = 5;
+
+    const result = searchBestMove(fen, {
+      maxDepth: 5,
+      timeBudgetMs: 15,
+      randomnessCp: 28,
+      skillState: skills,
+      allowSkills: true,
+    });
+
+    expect(result.bestMove).not.toBeNull();
+  });
 });

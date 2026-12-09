@@ -911,11 +911,12 @@ export function App() {
     const timer = window.setTimeout(async () => {
       try {
         const client = await getAiClient();
+        const latestState = engineRef.current.getState();
         const suggestion = await client.requestMove(
-          gameState.fen,
+          latestState.fen,
           matchConfig.difficulty,
           false,
-          gameState.skills
+          latestState.skills
         );
         if (cancelled) return;
         setAiThinking(false);
@@ -960,7 +961,6 @@ export function App() {
     gameState.fen,
     gameState.turn,
     gameState.isGameOver,
-    gameState.skills,
     inspectPly,
     settings.reduceMotion,
     getAiClient,

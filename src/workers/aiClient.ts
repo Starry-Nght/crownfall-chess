@@ -35,7 +35,7 @@ export class ChessAiClient {
         if (!this.pending || data.searchId !== this.pending.searchId) return;
         const { resolve } = this.pending;
         this.pending = null;
-        if (data.aborted || (!data.bestMove && !data.skillCast)) {
+        if (!data.bestMove && !data.skillCast) {
           resolve(null);
           return;
         }

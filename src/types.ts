@@ -40,7 +40,7 @@ export interface UserSettings {
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'obsidian',
-  quality: 'high',
+  quality: 'medium',
   effectsIntensity: 85,
   cameraMode: '3d',
   autoFlipLocal: true,

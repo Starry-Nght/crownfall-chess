@@ -774,8 +774,10 @@ export function App() {
         if (roomSnapshot.turn === 'w') wMs = Math.max(0, wMs - deltaSinceSnap);
         else bMs = Math.max(0, bMs - deltaSinceSnap);
       }
-      setWhiteTimeSec(wMs / 1000);
-      setBlackTimeSec(bMs / 1000);
+      const nextWhite = Math.ceil(wMs / 1000);
+      const nextBlack = Math.ceil(bMs / 1000);
+      setWhiteTimeSec((prev) => (Math.ceil(prev) === nextWhite ? prev : nextWhite));
+      setBlackTimeSec((prev) => (Math.ceil(prev) === nextBlack ? prev : nextBlack));
 
       // Compute opponent 30s grace countdown if disconnected mid-match
       const oppSeat =
@@ -790,19 +792,22 @@ export function App() {
           0,
           roomSnapshot.disconnectGraceMs - (serverNow - oppSeat.disconnectedAt)
         );
-        setOpponentDisconnectSec(Math.ceil(remainingMs / 1000));
+        const nextSec = Math.ceil(remainingMs / 1000);
+        setOpponentDisconnectSec((prev) => (prev === nextSec ? prev : nextSec));
       } else {
-        setOpponentDisconnectSec(null);
+        setOpponentDisconnectSec((prev) => (prev === null ? prev : null));
       }
     };
 
     updateOnlineTimers();
+    let subTicks = 0;
     const interval = window.setInterval(() => {
       updateOnlineTimers();
-      if (roomSnapshot.status === 'playing') {
-        setElapsedMatchSec((s) => s + 0.1);
+      subTicks += 1;
+      if (roomSnapshot.status === 'playing' && subTicks % 4 === 0) {
+        setElapsedMatchSec((s) => s + 1);
       }
-    }, 100);
+    }, 250);
 
     return () => window.clearInterval(interval);
   }, [matchConfig.mode, roomSnapshot, roomIdentity]);
@@ -821,6 +826,7 @@ export function App() {
 
     const isUnlimited = matchConfig.timeControl.initialSeconds === 0;
     let lastTick = performance.now();
+    let elapsedAcc = 0;
 
     const interval = window.setInterval(() => {
       if (document.hidden) {
@@ -830,8 +836,13 @@ export function App() {
       const now = performance.now();
       const dt = (now - lastTick) / 1000;
       lastTick = now;
+      elapsedAcc += dt;
 
-      setElapsedMatchSec((s) => s + dt);
+      if (elapsedAcc >= 1) {
+        const whole = Math.floor(elapsedAcc);
+        elapsedAcc -= whole;
+        setElapsedMatchSec((s) => s + whole);
+      }
 
       if (isUnlimited || gameState.history.length === 0) return;
 
@@ -858,7 +869,7 @@ export function App() {
           return next;
         });
       }
-    }, 100);
+    }, 250);
 
     return () => window.clearInterval(interval);
   }, [

@@ -20,14 +20,14 @@ describe('Procedural PBR Texture Pipeline and Piece UV/Felt Geometry', () => {
     expect(med.anisotropy).toBe(4);
 
     const highClamped = getQualityTextureSpec('high', 4);
-    expect(highClamped.size).toBe(1024);
+    expect(highClamped.size).toBe(512);
     expect(highClamped.useRoughnessMap).toBe(true);
     expect(highClamped.useBumpMap).toBe(true);
     expect(highClamped.useClearcoat).toBe(true);
     expect(highClamped.anisotropy).toBe(4); // clamped to GPU maxAnisotropy
 
     const ultra = getQualityTextureSpec('ultra', 16);
-    expect(ultra.size).toBe(1024);
+    expect(ultra.size).toBe(768);
     expect(ultra.anisotropy).toBe(8);
   });
 

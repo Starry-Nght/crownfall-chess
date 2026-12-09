@@ -417,6 +417,19 @@ export class EffectsManager {
     });
   }
 
+  hasActiveEffects(): boolean {
+    return (
+      this.particlePool.activeCount > 0 ||
+      this.ringPool.activeCount > 0 ||
+      this.castleTimer > 0 ||
+      this.promoTimer > 0 ||
+      this.enPassantDelay > 0 ||
+      this.enPassantTimer > 0 ||
+      this.hitStopRemaining > 0 ||
+      (this.shakeDuration > 0 && this.shakeTime < this.shakeDuration)
+    );
+  }
+
   /**
    * Advances pooled effects and returns whether gameplay animations are currently
    * in a hit-stop micro-pause.

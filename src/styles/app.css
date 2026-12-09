@@ -670,9 +670,8 @@ select {
   top: max(12px, env(safe-area-inset-top));
   bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 12;
-  background: var(--bg-glass);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  /* Avoid backdrop-filter over live 60 FPS WebGL canvas to eliminate compositor framebuffer readback stalls */
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   display: flex;

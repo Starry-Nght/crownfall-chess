@@ -50,9 +50,9 @@ const QUALITY_CONFIG: Record<
   QualityPreset,
   { maxDpr: number; shadowSize: number; shadows: boolean; bloom: boolean }
 > = {
-  low: { maxDpr: 1.25, shadowSize: 512, shadows: false, bloom: false },
-  medium: { maxDpr: 1.5, shadowSize: 512, shadows: true, bloom: false },
-  high: { maxDpr: 2.0, shadowSize: 1024, shadows: true, bloom: true },
+  low: { maxDpr: 1.0, shadowSize: 512, shadows: false, bloom: false },
+  medium: { maxDpr: 1.25, shadowSize: 512, shadows: true, bloom: false },
+  high: { maxDpr: 1.5, shadowSize: 1024, shadows: true, bloom: true },
   ultra: { maxDpr: 2.0, shadowSize: 2048, shadows: true, bloom: true },
 };
 
@@ -164,7 +164,7 @@ export class ChessSceneRenderer {
 
   // Camera state
   private theme: ThemeId = 'obsidian';
-  private quality: QualityPreset = 'high';
+  private quality: QualityPreset = 'medium';
   private cameraMode: CameraMode = '3d';
   private orientation: PieceColor = 'w';
   private idleOrbit = true;
@@ -190,6 +190,7 @@ export class ChessSceneRenderer {
   private elapsedClock = 0;
   private isTabHidden = false;
   private isModalCovered = false;
+  private sceneDirty = true;
   private disposed = false;
   private resizeTimer: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -213,6 +214,9 @@ export class ChessSceneRenderer {
     this.renderer.toneMappingExposure = 0.94;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Update shadow map only when pieces move or board syncs (0 shadow GPU cost while thinking)
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.container.appendChild(this.renderer.domElement);
 
     // Lightweight procedural studio environment map for marble, lacquer, and brass speculars
@@ -667,6 +671,8 @@ export class ChessSceneRenderer {
 
     this.applyProceduralPbrTextures();
     this.redrawCoordinateTextures();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.sceneDirty = true;
   }
 
   applyQuality(quality: QualityPreset): void {
@@ -686,7 +692,7 @@ export class ChessSceneRenderer {
       }
     }
 
-    // Enable selective UnrealBloomPass ONLY on High/Ultra presets
+    // Enable half-resolution selective UnrealBloomPass ONLY on High/Ultra presets (4x fewer bloom pixels)
     if (cfg.bloom) {
       const width = Math.max(1, this.container.clientWidth);
       const height = Math.max(1, this.container.clientHeight);
@@ -695,18 +701,18 @@ export class ChessSceneRenderer {
         const renderPass = new RenderPass(this.scene, this.camera);
         const p = SCENE_THEMES[this.theme];
         this.bloomPass = new UnrealBloomPass(
-          new THREE.Vector2(width, height),
+          new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
           p.bloomStrength,
-          0.42,
+          0.38,
           p.bloomThreshold
         );
         this.composer.addPass(renderPass);
         this.composer.addPass(this.bloomPass);
-        // OutputPass applies ACESFilmicToneMapping + sRGB conversion consistently after bloom
         this.composer.addPass(new OutputPass());
       } else {
         this.composer.setSize(width, height);
         this.composer.setPixelRatio(clampedDpr);
+        this.bloomPass?.resolution.set(Math.max(1, width >> 1), Math.max(1, height >> 1));
       }
     } else if (this.composer) {
       this.composer.dispose();
@@ -715,6 +721,8 @@ export class ChessSceneRenderer {
     }
 
     this.applyProceduralPbrTextures();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.sceneDirty = true;
   }
 
   configureEffects(quality: QualityPreset, effectsIntensity: number, reduceMotion: boolean): void {
@@ -795,6 +803,8 @@ export class ChessSceneRenderer {
     this.updateLastMoveHighlight(lastMove);
     this.updateCheckAura(checkedKingSquare);
     this.setHintArrow(null);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.sceneDirty = true;
   }
 
   /**
@@ -921,6 +931,8 @@ export class ChessSceneRenderer {
 
     this.updateLastMoveHighlight({ from: move.from, to: move.to });
     this.updateCheckAura(checkedKingSquare);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.sceneDirty = true;
   }
 
   setSelection(square: string | null, legalMoves: LegalMoveOption[]): void {
@@ -956,11 +968,15 @@ export class ChessSceneRenderer {
     for (let i = ringIdx; i < this.captureRings.length; i++) {
       this.captureRings[i].visible = false;
     }
+    this.sceneDirty = true;
   }
 
   setHintArrow(hint: { from: string; to: string } | null): void {
     if (!hint) {
-      this.hintGroup.visible = false;
+      if (this.hintGroup.visible) {
+        this.hintGroup.visible = false;
+        this.sceneDirty = true;
+      }
       return;
     }
     const start = squareToWorld(hint.from);
@@ -983,6 +999,7 @@ export class ChessSceneRenderer {
     this.hintShaft.position.set(0, 0, -0.15);
     this.hintHead.position.set(0, 0, length * 0.5 - 0.16);
     this.hintGroup.visible = true;
+    this.sceneDirty = true;
   }
 
   private updateLastMoveHighlight(lastMove: { from: string; to: string } | null): void {
@@ -1072,6 +1089,7 @@ export class ChessSceneRenderer {
     const radius = 9.6 * scale;
     this.targetCamPos.set(Math.sin(baseYaw) * radius, 8.9 * scale, Math.cos(baseYaw) * radius);
     this.targetCamLook.set(0, 0, 0);
+    this.sceneDirty = true;
   }
 
   private bindEvents(): void {
@@ -1120,7 +1138,9 @@ export class ChessSceneRenderer {
     this.renderer.setSize(width, height, false);
     if (this.composer) {
       this.composer.setSize(width, height);
+      this.bloomPass?.resolution.set(Math.max(1, width >> 1), Math.max(1, height >> 1));
     }
+    this.sceneDirty = true;
   }
 
   private onVisibilityChange = (): void => {
@@ -1241,6 +1261,8 @@ export class ChessSceneRenderer {
       const home = squareToWorld(this.draggingVisual.square);
       this.draggingVisual.mesh.position.copy(home);
       this.draggingVisual = null;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.sceneDirty = true;
     }
     this.isActivelyDragging = false;
     this.hoveredLegalSquare = null;
@@ -1276,6 +1298,28 @@ export class ChessSceneRenderer {
     const dt = Math.min(rawDt, 0.05);
     this.elapsedClock += dt;
 
+    const isOrbiting =
+      (this.idleOrbit && !this.idleOrbitPaused && !this.reduceMotion) || this.checkmateOrbit;
+    const isCameraMoving =
+      this.currentCamPos.distanceToSquared(this.targetCamPos) > 1e-4 ||
+      this.currentCamLook.distanceToSquared(this.targetCamLook) > 1e-4;
+    const hasPieceMotion =
+      this.activeAnims.length > 0 || this.delayedRemoval !== null || this.isActivelyDragging;
+    const hasVfx = this.effects.hasActiveEffects();
+    const hasCheckPulse = this.checkAuraMesh.visible && !this.reduceMotion;
+
+    // Skip redundant WebGL render passes when the board is completely stationary (0% idle GPU cost)
+    if (
+      !this.sceneDirty &&
+      !isOrbiting &&
+      !isCameraMoving &&
+      !hasPieceMotion &&
+      !hasVfx &&
+      !hasCheckPulse
+    ) {
+      return;
+    }
+
     const { inHitStop } = this.effects.update(dt);
 
     if (!inHitStop) {
@@ -1304,8 +1348,14 @@ export class ChessSceneRenderer {
         if (this.delayedRemoval.remaining <= 0) {
           this.pieceGroup.remove(this.delayedRemoval.mesh);
           this.delayedRemoval = null;
+          this.renderer.shadowMap.needsUpdate = true;
         }
       }
+    }
+
+    // Only refresh shadow map while pieces are actively moving or dragged
+    if (hasPieceMotion) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     if (this.checkAuraMesh.visible) {
@@ -1314,7 +1364,7 @@ export class ChessSceneRenderer {
       this.checkAuraMat.opacity = 0.58 + pulse * 0.34;
     }
 
-    if ((this.idleOrbit && !this.idleOrbitPaused && !this.reduceMotion) || this.checkmateOrbit) {
+    if (isOrbiting) {
       this.orbitAngle += dt * (this.checkmateOrbit ? 0.42 : 0.14);
       this.updateCameraTargets();
     }
@@ -1326,6 +1376,7 @@ export class ChessSceneRenderer {
     this.camera.position.copy(this.currentCamPos).add(this.effects.shakeOffset);
     this.camera.lookAt(this.currentCamLook);
 
+    this.sceneDirty = false;
     if (this.composer) {
       this.composer.render();
     } else {

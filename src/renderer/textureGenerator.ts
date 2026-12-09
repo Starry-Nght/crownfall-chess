@@ -55,10 +55,18 @@ export function getQualityTextureSpec(
         useClearcoat: false,
       };
     case 'high':
+      return {
+        size: 512,
+        detailSize: 256,
+        anisotropy: Math.min(8, safeMax),
+        useRoughnessMap: true,
+        useBumpMap: true,
+        useClearcoat: true,
+      };
     case 'ultra':
       return {
-        size: 1024,
-        detailSize: 512,
+        size: 768,
+        detailSize: 384,
         anisotropy: Math.min(8, safeMax),
         useRoughnessMap: true,
         useBumpMap: true,
